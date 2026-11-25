@@ -20,15 +20,18 @@ pub struct MonitorRule {
 
 impl MonitorRule {
     pub fn normalized_rule(&self) -> String {
-        match (&self.position, &self.scale) {
-            (Some(position), Some(scale)) => {
-                format!(
-                    "monitor={},{},{},{}",
-                    self.connector, self.mode, position, scale
-                )
-            }
-            _ => format!("monitor={},{}", self.connector, self.mode),
+        let mut rule = format!("monitor={},{}", self.connector, self.mode);
+        // Fields are positional, so a scale without a position (possible in Lua
+        // tables) keeps Hyprland's default position in front of it.
+        if self.position.is_some() || self.scale.is_some() {
+            rule.push(',');
+            rule.push_str(self.position.as_deref().unwrap_or("auto"));
         }
+        if let Some(scale) = &self.scale {
+            rule.push(',');
+            rule.push_str(scale);
+        }
+        rule
     }
 
     pub fn location(&self) -> String {
@@ -1043,12 +1046,10 @@ fn parse_monitor_rule(
         return None;
     }
 
-    let parts = value
-        .split(',')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>();
-    if parts.len() < 2 {
+    // Keep empty fields so a stray comma cannot shift later fields into place.
+    let parts = value.split(',').map(str::trim).collect::<Vec<_>>();
+    let (connector, mode) = (*parts.first()?, *parts.get(1)?);
+    if connector.is_empty() || mode.is_empty() || parts.get(2).is_some_and(|p| p.is_empty()) {
         return None;
     }
 
@@ -1056,10 +1057,13 @@ fn parse_monitor_rule(
         path: path.to_path_buf(),
         line_number,
         raw: raw_line.trim().to_string(),
-        connector: parts[0].to_string(),
-        mode: parts[1].to_string(),
+        connector: connector.to_string(),
+        mode: mode.to_string(),
         position: parts.get(2).map(|value| (*value).to_string()),
-        scale: parts.get(3).map(|value| (*value).to_string()),
+        scale: parts
+            .get(3)
+            .filter(|value| !value.is_empty())
+            .map(|value| (*value).to_string()),
     })
 }
 
@@ -1309,6 +1313,58 @@ mod tests {
             rule.normalized_rule(),
             "monitor=DP-1,1920x1080@239.76,auto,1"
         );
+    }
+
+    #[test]
+    fn normalized_rule_keeps_each_present_field() {
+        let parse = |value: &str| {
+            parse_monitor_rule(Path::new("/tmp/hyprland.conf"), 1, value, value)
+                .map(|rule| rule.normalized_rule())
+        };
+        assert_eq!(
+            parse("DP-1,1920x1080@60,0x0").as_deref(),
+            Some("monitor=DP-1,1920x1080@60,0x0")
+        );
+        assert_eq!(
+            parse("DP-1,1920x1080@60").as_deref(),
+            Some("monitor=DP-1,1920x1080@60")
+        );
+        let lua_scale_only = MonitorRule {
+            path: PathBuf::from("/tmp/hyprland.lua"),
+            line_number: 1,
+            raw: String::new(),
+            connector: "DP-1".into(),
+            mode: "1920x1080@60".into(),
+            position: None,
+            scale: Some("1.5".into()),
+        };
+        assert_eq!(
+            lua_scale_only.normalized_rule(),
+            "monitor=DP-1,1920x1080@60,auto,1.5"
+        );
+    }
+
+    #[test]
+    fn malformed_legacy_rules_with_empty_fields_are_rejected() {
+        for value in [
+            "DP-1,,1920x1080@60,auto,1",
+            ",1920x1080@60,auto,1",
+            "DP-1,1920x1080@60,,1",
+            "DP-1",
+        ] {
+            assert!(
+                parse_monitor_rule(Path::new("/tmp/hyprland.conf"), 1, value, value).is_none(),
+                "{value}"
+            );
+        }
+        let rule = parse_monitor_rule(
+            Path::new("/tmp/hyprland.conf"),
+            1,
+            "DP-1,1920x1080@60,auto,",
+            "DP-1,1920x1080@60,auto,",
+        )
+        .unwrap();
+        assert_eq!(rule.scale, None);
     }
 
     #[test]
