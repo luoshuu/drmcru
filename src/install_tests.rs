@@ -649,6 +649,26 @@ fn hooks_that_replace_firmware_are_rejected_and_rolled_back() {
 }
 
 #[test]
+fn rollback_removes_a_non_empty_directory_that_replaced_a_file() {
+    let fixture = ScriptFixture::new();
+    let before = fixture.boot();
+    let hook = fixture.dir.join("hooks/post.d/replace");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/bash\nset -e\ntarget=\"$TEST_ROOT/boot/{MACHINE}/linux-test/initramfs\"\nrm -f \"$target\"\nmkdir -p \"$target/nested/deeper\"\nprintf x > \"$target/nested/deeper/file\"\nprintf y > \"$target/file\"\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = fixture.run(false);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Restored configuration"), "{stderr}");
+    assert_eq!(fixture.boot(), before);
+}
+
+#[test]
 fn corrupt_archives_and_wrong_uki_arguments_roll_back() {
     for marker in ["bad-archive", "wrong-cmdline"] {
         let fixture = ScriptFixture::new();
