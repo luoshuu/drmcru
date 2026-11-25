@@ -221,6 +221,8 @@ impl EdidWorkspace {
         source: impl AsRef<Path>,
     ) -> Result<(), WorkspaceError> {
         self.working = parse_edid(raw)?;
+        // Earlier edits applied to the replaced EDID no longer describe it.
+        self.operations.clear();
         self.operations.push(WorkspaceOperation::ImportEdid {
             source: source.as_ref().display().to_string(),
         });
@@ -731,6 +733,33 @@ mod tests {
                 .diff_summary()
                 .iter()
                 .any(|line| line.contains("Imported EDID"))
+        );
+    }
+
+    #[test]
+    fn import_discards_history_of_replaced_edits() {
+        let original = minimal_base_edid(0);
+        let mut imported = minimal_base_edid(0);
+        imported[16] = 1;
+        repair_checksum(&mut imported);
+
+        let mut workspace = EdidWorkspace::new(original).expect("workspace");
+        workspace.add_dtd(sample_timing()).expect("add");
+        workspace
+            .import_working_raw(imported, "/tmp/imported.bin")
+            .expect("import");
+
+        assert_eq!(
+            workspace.operations,
+            vec![WorkspaceOperation::ImportEdid {
+                source: "/tmp/imported.bin".into()
+            }]
+        );
+        let summary = workspace.diff_summary();
+        assert!(!summary.iter().any(|line| line.starts_with("Added")));
+        assert_eq!(
+            summary.last().unwrap(),
+            "Imported EDID from /tmp/imported.bin"
         );
     }
 
