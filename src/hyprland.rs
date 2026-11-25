@@ -208,9 +208,9 @@ fn apply_monitor_argument_lua(argument: &str) -> Result<String, (i32, String)> {
     };
     let expression = format!(
         "hl.monitor({{ output = {}, mode = {}, position = {}, scale = {} }})",
-        lua_string(connector),
-        lua_string(mode),
-        lua_string(position),
+        hyprland_config::lua_string(connector),
+        hyprland_config::lua_string(mode),
+        hyprland_config::lua_string(position),
         scale
     );
     let output = Command::new("hyprctl")
@@ -223,10 +223,6 @@ fn apply_monitor_argument_lua(argument: &str) -> Result<String, (i32, String)> {
     } else {
         Err((output.status.code().unwrap_or(-1), combined))
     }
-}
-
-fn lua_string(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 fn command_output_text(stdout: &[u8], stderr: &[u8]) -> String {

@@ -195,14 +195,24 @@ fn default_hyprland_config_path() -> PathBuf {
     hypr.join("hyprland.conf")
 }
 
-fn lua_string(value: &str) -> String {
-    format!(
-        "\"{}\"",
-        value
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('\n', "\\n")
-    )
+/// Quote a value as a Lua string literal. Control characters use three-digit
+/// decimal escapes so the literal stays on one line in every Lua version.
+pub(crate) fn lua_string(value: &str) -> String {
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('"');
+    for character in value.chars() {
+        match character {
+            '\\' => quoted.push_str("\\\\"),
+            '"' => quoted.push_str("\\\""),
+            '\n' => quoted.push_str("\\n"),
+            control if control.is_ascii_control() => {
+                quoted.push_str(&format!("\\{:03}", u32::from(control)));
+            }
+            other => quoted.push(other),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 enum MonitorEntry {
@@ -1312,6 +1322,15 @@ mod tests {
         assert_eq!(
             rule.normalized_rule(),
             "monitor=DP-1,1920x1080@239.76,auto,1"
+        );
+    }
+
+    #[test]
+    fn lua_string_escapes_quotes_and_control_characters() {
+        assert_eq!(lua_string("DP-1"), "\"DP-1\"");
+        assert_eq!(
+            lua_string("a\\b\"c\nd\re\tf\u{0}g\u{7f}"),
+            "\"a\\\\b\\\"c\\nd\\013e\\009f\\000g\\127\""
         );
     }
 
