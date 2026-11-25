@@ -301,12 +301,38 @@ fn live_monitor(connector: &str) -> Result<Option<HyprlandMonitorJson>, Hyprland
         .args(["monitors", "-j"])
         .output()
         .map_err(HyprlandError::Launch)?;
+    find_live_monitor(
+        output.status.success(),
+        output.status.code(),
+        &output.stdout,
+        &output.stderr,
+        connector,
+    )
+}
 
-    if !output.status.success() || output.stdout.is_empty() {
-        return Ok(None);
+/// `Ok(None)` only when hyprctl answered successfully without the connector;
+/// command and JSON failures are reported as such.
+fn find_live_monitor(
+    success: bool,
+    code: Option<i32>,
+    stdout: &[u8],
+    stderr: &[u8],
+    connector: &str,
+) -> Result<Option<HyprlandMonitorJson>, HyprlandError> {
+    if !success {
+        return Err(HyprlandError::CommandFailed {
+            code: code.unwrap_or(-1),
+            output: command_output_text(stdout, stderr),
+        });
+    }
+    if stdout.iter().all(u8::is_ascii_whitespace) {
+        return Err(HyprlandError::CommandFailed {
+            code: code.unwrap_or(0),
+            output: "hyprctl monitors -j returned no output".to_string(),
+        });
     }
 
-    let monitors = serde_json::from_slice::<Vec<HyprlandMonitorJson>>(&output.stdout)
+    let monitors = serde_json::from_slice::<Vec<HyprlandMonitorJson>>(stdout)
         .map_err(HyprlandError::MonitorJson)?;
     Ok(monitors.into_iter().find(|monitor| {
         monitor.name == connector
@@ -489,6 +515,33 @@ fn format_float(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hyprctl_failures_are_not_reported_as_missing_monitors() {
+        let json = br#"[{"name":"DP-1","width":1920,"height":1080,"refreshRate":60.0}]"#;
+        assert!(matches!(
+            find_live_monitor(false, Some(1), b"", b"no socket", "DP-1"),
+            Err(HyprlandError::CommandFailed { code: 1, .. })
+        ));
+        assert!(matches!(
+            find_live_monitor(true, Some(0), b"\n", b"", "DP-1"),
+            Err(HyprlandError::CommandFailed { .. })
+        ));
+        assert!(matches!(
+            find_live_monitor(true, Some(0), b"not json", b"", "DP-1"),
+            Err(HyprlandError::MonitorJson(_))
+        ));
+        assert!(
+            find_live_monitor(true, Some(0), json, b"", "HDMI-A-1")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            find_live_monitor(true, Some(0), json, b"", "DP-1")
+                .unwrap()
+                .is_some()
+        );
+    }
 
     fn sample_live_monitor() -> HyprlandMonitorJson {
         HyprlandMonitorJson {
