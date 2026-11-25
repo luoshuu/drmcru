@@ -259,23 +259,16 @@ where
     F: FnMut() -> Result<Option<RuntimeModeActual>, HyprlandError>,
 {
     let attempts = attempts.max(1);
-    let mut latest = None;
-    let mut successful_read = false;
-    let mut last_error = None;
+    // Only the final read decides the outcome: an earlier mismatch must not be
+    // reported as current once later reads start failing.
+    let mut last = Ok(None);
 
     for attempt in 0..attempts {
-        match read_mode() {
-            Ok(actual) => {
-                successful_read = true;
-                latest = actual;
-                if latest
-                    .as_ref()
-                    .is_some_and(|actual| active_matches_target(actual, target))
-                {
-                    return Ok(latest);
-                }
-            }
-            Err(error) => last_error = Some(error),
+        last = read_mode();
+        if let Ok(Some(actual)) = &last
+            && active_matches_target(actual, target)
+        {
+            return last;
         }
 
         if attempt + 1 < attempts {
@@ -283,13 +276,7 @@ where
         }
     }
 
-    if successful_read {
-        Ok(latest)
-    } else {
-        Err(last_error.unwrap_or_else(|| {
-            HyprlandError::MonitorNotFound("mode verification returned no result".to_string())
-        }))
-    }
+    last
 }
 
 fn live_monitor(connector: &str) -> Result<Option<HyprlandMonitorJson>, HyprlandError> {
@@ -666,6 +653,33 @@ mod tests {
 
         assert_eq!(calls, 3);
         assert!(actual.is_some_and(|actual| actual.width == 1280));
+    }
+
+    #[test]
+    fn mode_polling_reports_a_failed_final_read_instead_of_a_stale_mode() {
+        let target = ParsedMode {
+            width: 1280,
+            height: 1080,
+            refresh_hz: 239.76,
+        };
+        let mut calls = 0;
+        let result = poll_target_mode(&target, 3, Duration::ZERO, || {
+            calls += 1;
+            if calls == 1 {
+                Ok(Some(RuntimeModeActual {
+                    width: 1920,
+                    height: 1080,
+                    refresh_hz: 144.0,
+                }))
+            } else {
+                Err(HyprlandError::CommandFailed {
+                    code: 1,
+                    output: "socket closed".to_string(),
+                })
+            }
+        });
+
+        assert!(matches!(result, Err(HyprlandError::CommandFailed { .. })));
     }
 
     #[test]
