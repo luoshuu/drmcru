@@ -266,13 +266,14 @@ impl App {
                         "Mode: {}x{} @ {} Hz",
                         timing.width, timing.height, timing.refresh_hz
                     ),
+                    format!("Interlaced: {}", yes_no(timing.interlaced)),
                     "Editable: no; established timings are fixed EDID bit flags.".to_string(),
                 ],
                 self.mode_provenance(ModeKey::new(
                     timing.width,
                     timing.height,
                     f64::from(timing.refresh_hz),
-                    false,
+                    timing.interlaced,
                 )),
             ),
         ))

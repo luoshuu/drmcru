@@ -1272,34 +1272,39 @@ fn parse_descriptor_text(descriptor: &[u8]) -> Option<String> {
 }
 
 fn parse_established_timings(base: &[u8]) -> Vec<EstablishedTiming> {
+    // (byte, bit, width, height, refresh, interlaced); Established Timing II
+    // bit 4 is the interlaced 1024x768 @ 87 Hz (IBM 8514/A) mode.
     let definitions = [
-        (35, 7, 720, 400, 70),
-        (35, 6, 720, 400, 88),
-        (35, 5, 640, 480, 60),
-        (35, 4, 640, 480, 67),
-        (35, 3, 640, 480, 72),
-        (35, 2, 640, 480, 75),
-        (35, 1, 800, 600, 56),
-        (35, 0, 800, 600, 60),
-        (36, 7, 800, 600, 72),
-        (36, 6, 800, 600, 75),
-        (36, 5, 832, 624, 75),
-        (36, 4, 1024, 768, 87),
-        (36, 3, 1024, 768, 60),
-        (36, 2, 1024, 768, 70),
-        (36, 1, 1024, 768, 75),
-        (36, 0, 1280, 1024, 75),
-        (37, 7, 1152, 870, 75),
+        (35, 7, 720, 400, 70, false),
+        (35, 6, 720, 400, 88, false),
+        (35, 5, 640, 480, 60, false),
+        (35, 4, 640, 480, 67, false),
+        (35, 3, 640, 480, 72, false),
+        (35, 2, 640, 480, 75, false),
+        (35, 1, 800, 600, 56, false),
+        (35, 0, 800, 600, 60, false),
+        (36, 7, 800, 600, 72, false),
+        (36, 6, 800, 600, 75, false),
+        (36, 5, 832, 624, 75, false),
+        (36, 4, 1024, 768, 87, true),
+        (36, 3, 1024, 768, 60, false),
+        (36, 2, 1024, 768, 70, false),
+        (36, 1, 1024, 768, 75, false),
+        (36, 0, 1280, 1024, 75, false),
+        (37, 7, 1152, 870, 75, false),
     ];
 
     definitions
         .iter()
-        .filter(|(byte, bit, _, _, _)| base[*byte] & (1 << bit) != 0)
-        .map(|(_, _, width, height, refresh_hz)| EstablishedTiming {
-            width: *width,
-            height: *height,
-            refresh_hz: *refresh_hz,
-        })
+        .filter(|(byte, bit, ..)| base[*byte] & (1 << bit) != 0)
+        .map(
+            |(_, _, width, height, refresh_hz, interlaced)| EstablishedTiming {
+                width: *width,
+                height: *height,
+                refresh_hz: *refresh_hz,
+                interlaced: *interlaced,
+            },
+        )
         .collect()
 }
 
@@ -1476,6 +1481,17 @@ mod tests {
         edid[126] = extension_blocks;
         repair_block_checksum(&mut edid);
         edid
+    }
+
+    #[test]
+    fn established_1024x768_at_87_is_interlaced() {
+        let mut raw = minimal_base_edid(0);
+        raw[36] = 0b0001_1000;
+        repair_block_checksum(&mut raw);
+        let timings = parse_edid(raw).unwrap().established_timings;
+        assert_eq!(timings.len(), 2);
+        assert_eq!((timings[0].refresh_hz, timings[0].interlaced), (87, true));
+        assert_eq!((timings[1].refresh_hz, timings[1].interlaced), (60, false));
     }
 
     #[test]

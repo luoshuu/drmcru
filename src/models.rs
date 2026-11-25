@@ -210,6 +210,7 @@ pub struct EstablishedTiming {
     pub width: u16,
     pub height: u16,
     pub refresh_hz: u16,
+    pub interlaced: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
