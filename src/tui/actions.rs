@@ -1714,6 +1714,7 @@ impl App {
         };
         self.apply_confirm_dialog = None;
         self.applying_in_progress = true;
+        self.quit_armed_during_apply = false;
         self.applying_operation = Some(operation);
         self.status = match operation {
             SystemOperation::Install => "Installing EDID... (waiting for authentication)",

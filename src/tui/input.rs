@@ -13,6 +13,28 @@ fn has_command_modifier(key: KeyEvent) -> bool {
 }
 
 impl App {
+    /// While a privileged action runs only quitting is allowed, and it needs a
+    /// second press so a stuck authentication prompt cannot trap the user.
+    pub(super) fn handle_applying_key(&mut self, key: KeyEvent) -> bool {
+        let quit = if key.modifiers.contains(KeyModifiers::CONTROL) {
+            matches!(key.code, KeyCode::Char('c' | 'C' | 'q' | 'Q'))
+        } else {
+            !has_command_modifier(key) && matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
+        };
+        if !quit {
+            self.quit_armed_during_apply = false;
+            return false;
+        }
+        if self.quit_armed_during_apply {
+            return true;
+        }
+        self.quit_armed_during_apply = true;
+        self.status = "System action still running. Press q again to quit without waiting; \
+                       the privileged transaction still completes or rolls back."
+            .to_string();
+        false
+    }
+
     pub(super) fn handle_main_key(&mut self, key: KeyEvent) -> bool {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return matches!(key.code, KeyCode::Char('c' | 'C' | 'q' | 'Q'));

@@ -1144,7 +1144,13 @@ impl App {
             / 100) as usize;
         let spinner = spinner_frames[tick % spinner_frames.len()];
 
-        let text = format!("{spinner} {verb}...\n\n  Authenticate in the popup to continue.");
+        let hint = if self.quit_armed_during_apply {
+            "Press q again to quit without waiting."
+        } else {
+            "Press q twice to quit without waiting."
+        };
+        let text =
+            format!("{spinner} {verb}...\n\n  Authenticate in the popup to continue.\n  {hint}");
         frame.render_widget(
             Paragraph::new(text)
                 .style(Style::default().fg(Color::Cyan))

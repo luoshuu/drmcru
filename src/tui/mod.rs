@@ -53,6 +53,7 @@ pub struct App {
     apply_confirm_dialog: Option<ApplyConfirmDialog>,
     apply_result_dialog: Option<ApplyResultDialog>,
     applying_in_progress: bool,
+    quit_armed_during_apply: bool,
     applying_operation: Option<SystemOperation>,
     pending_system_action: Option<PendingSystemAction>,
     install_receiver:
@@ -222,6 +223,7 @@ impl App {
             apply_confirm_dialog: None,
             apply_result_dialog: None,
             applying_in_progress: false,
+            quit_armed_during_apply: false,
             applying_operation: None,
             pending_system_action: None,
             install_receiver: None,
@@ -244,7 +246,9 @@ impl App {
                         if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
                     {
                         if self.applying_in_progress {
-                            // Swallow all keys while install is running
+                            if self.handle_applying_key(key) {
+                                break;
+                            }
                         } else if self.vrr_editor.is_some() {
                             self.handle_vrr_editor_key(key);
                         } else if self.detailed_editor.is_some() {
@@ -927,6 +931,28 @@ mod tests {
         assert!(app.status.starts_with("Import failed: no monitor selected"));
         assert!(app.import_dialog.is_some());
         assert!(app.workspaces.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn quit_needs_a_second_press_while_a_system_action_runs() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut app = App::new(vec![monitor_with_cta_dtd()]);
+        app.applying_in_progress = true;
+        let delete = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE);
+        let quit = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE);
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+
+        assert!(!app.handle_applying_key(delete));
+        assert!(!app.quit_armed_during_apply);
+        assert!(!app.handle_applying_key(quit));
+        assert!(app.quit_armed_during_apply);
+        assert!(app.handle_applying_key(ctrl_c));
+
+        app.quit_armed_during_apply = false;
+        assert!(!app.handle_applying_key(ctrl_c));
+        assert!(!app.handle_applying_key(delete));
+        assert!(!app.quit_armed_during_apply);
     }
 
     #[test]
