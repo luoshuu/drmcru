@@ -152,7 +152,7 @@ check_image() {
         [ -e "$actual" ] || actual="$extract/lib/firmware/$file"
         resolved="$(realpath -e -- "$actual")"
         [[ "$resolved" == "$extract/"* ]] || die "Firmware escapes extracted image: $file"
-        cmp -s -- "$FIRMWARE_ROOT/$file" "$resolved" || die "Image $key contains missing or outdated firmware: $file"
+        cmp -s -- "$TX/firmware/$file" "$resolved" || die "Image $key contains missing or outdated firmware: $file"
     done <<< "$mappings"
     if [ "$OPERATION" = remove ] && [ "$KEEP_FIRMWARE" -eq 0 ]; then
         [ ! -e "$extract/usr/lib/firmware/edid/$EDID_NAME" ] && [ ! -e "$extract/lib/firmware/edid/$EDID_NAME" ] || die "Image $key still contains the removed EDID"
@@ -270,7 +270,7 @@ if [ "$OPERATION" = add ]; then
         [ "$edid_actual_hash" = "$EDID_SHA256" ] || die "EDID source changed during authorization"
     fi
 fi
-mkdir -- "$TX/boot"
+mkdir -- "$TX/boot" "$TX/firmware"
 cp -R --no-dereference --preserve=timestamps -- "$BOOT_ROOT/." "$TX/boot/"
 diff -qr --no-dereference -- "$TX/boot" "$BOOT_ROOT" >/dev/null
 SNAPSHOT_READY=1
@@ -416,6 +416,14 @@ for key in "${KEYS[@]}"; do
         [ -n "$mapping" ] || continue
         file="${mapping#*:}"
         [ -f "$FIRMWARE_ROOT/$file" ] || die "Referenced EDID firmware is missing: $file"
+        # Images are checked against this snapshot, not the mutable installed copy.
+        if [ ! -f "$TX/firmware/$file" ]; then
+            mkdir -p -- "$TX/firmware/${file%/*}"
+            cp -- "$FIRMWARE_ROOT/$file" "$TX/firmware/$file"
+            if [ "$OPERATION" = add ] && [ "$file" = "edid/$EDID_NAME" ]; then
+                cmp -s -- "$TX/edid.bin" "$TX/firmware/$file" || die "Installed EDID firmware differs from the authorized file"
+            fi
+        fi
         append_firmware() { local FIRMWARE_TARGET="$FIRMWARE_ROOT/$file"; update_mkinitcpio_dropin add; }
         append_firmware
     done <<< "$mappings"
@@ -562,6 +570,10 @@ for key in "${KEYS[@]}"; do
     current="$(cmdline "$key")"
     [ "$(effective "$current")" = "${EXPECTED_CMDLINES[$key]}" ] || die "A boot hook changed kernel arguments for $key"
 done
+while IFS= read -r -d '' path; do
+    file="${path#"$TX/firmware/"}"
+    cmp -s -- "$path" "$FIRMWARE_ROOT/$file" || die "A boot hook changed verified firmware: $file"
+done < <(find "$TX/firmware" -type f -print0)
 if [ "$OPERATION" = add ]; then check_mapping "$CONNECTOR:edid/$EDID_NAME"; fi
 sync -f "$BOOT_ROOT"
 COMMITTED=1

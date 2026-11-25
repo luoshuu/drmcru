@@ -597,6 +597,30 @@ fn successful_hooks_cannot_change_verified_kernels_arguments_or_recovery() {
 }
 
 #[test]
+fn hooks_that_replace_firmware_are_rejected_and_rolled_back() {
+    for stage in ["pre", "post"] {
+        let fixture = ScriptFixture::new();
+        let before = fixture.boot();
+        let hook = fixture.dir.join(format!("hooks/{stage}.d/firmware"));
+        fs::write(
+            &hook,
+            "#!/bin/bash\nprintf swapped > \"$TEST_ROOT/firmware-root/edid/drmcru_custom_DP-1.bin\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let output = fixture.run(false);
+        assert!(!output.status.success(), "{stage}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("outdated firmware") || stderr.contains("changed verified firmware"),
+            "{stage}: {stderr}"
+        );
+        assert_eq!(fixture.boot(), before);
+        assert!(!fixture.firmware().exists());
+    }
+}
+
+#[test]
 fn corrupt_archives_and_wrong_uki_arguments_roll_back() {
     for marker in ["bad-archive", "wrong-cmdline"] {
         let fixture = ScriptFixture::new();
