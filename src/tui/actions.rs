@@ -931,6 +931,12 @@ impl App {
             self.status = "Import path is empty.".to_string();
             return;
         }
+        if self.selected_monitor().is_none() {
+            self.status =
+                "Import failed: no monitor selected; an imported EDID needs a monitor workspace."
+                    .to_string();
+            return;
+        }
 
         let raw = match read_import_file(&path) {
             Ok(raw) => raw,
@@ -941,13 +947,20 @@ impl App {
         };
 
         let result = if let Some(workspace) = self.selected_workspace_mut() {
-            workspace.import_working_raw(raw, &path)
+            workspace
+                .import_working_raw(raw, &path)
+                .map_err(|error| error.to_string())
         } else {
-            EdidWorkspace::imported(raw, &path).map(|workspace| {
-                if let Some(slot) = self.workspaces.get_mut(self.selected_monitor) {
+            EdidWorkspace::imported(raw, &path)
+                .map_err(|error| error.to_string())
+                .and_then(|workspace| {
+                    let slot = self
+                        .workspaces
+                        .get_mut(self.selected_monitor)
+                        .ok_or_else(|| "selected monitor has no workspace slot".to_string())?;
                     *slot = Some(workspace);
-                }
-            })
+                    Ok(())
+                })
         };
 
         match result {

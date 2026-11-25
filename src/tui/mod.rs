@@ -914,6 +914,22 @@ mod tests {
     }
 
     #[test]
+    fn import_without_a_monitor_reports_an_error_and_stores_nothing() {
+        let mut app = App::new(Vec::new());
+        app.open_import_dialog();
+        app.import_dialog
+            .as_mut()
+            .unwrap()
+            .path
+            .set("/nonexistent/edid.bin".to_string());
+        app.apply_import_dialog();
+
+        assert!(app.status.starts_with("Import failed: no monitor selected"));
+        assert!(app.import_dialog.is_some());
+        assert!(app.workspaces.iter().all(Option::is_none));
+    }
+
+    #[test]
     fn export_without_a_monitor_or_edid_has_an_actionable_error() {
         let mut app = App::new(Vec::new());
         app.export_selected_monitor();
