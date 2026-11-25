@@ -1126,6 +1126,27 @@ fn cta_vic_mode(vic: u16, native: bool) -> Option<CtaVideoMode> {
         100 => (4096, 2160, 30_000, false),
         101 => (4096, 2160, 50_000, false),
         102 => (4096, 2160, 60_000, false),
+        // CTA-861-H extended VICs (byte values 193-253 are VICs, not native
+        // flags); 220-255 are reserved.
+        193 => (5120, 2160, 120_000, false),
+        194 | 202 => (7680, 4320, 24_000, false),
+        195 | 203 => (7680, 4320, 25_000, false),
+        196 | 204 => (7680, 4320, 30_000, false),
+        197 | 205 => (7680, 4320, 48_000, false),
+        198 | 206 => (7680, 4320, 50_000, false),
+        199 | 207 => (7680, 4320, 60_000, false),
+        200 | 208 => (7680, 4320, 100_000, false),
+        201 | 209 => (7680, 4320, 120_000, false),
+        210 => (10240, 4320, 24_000, false),
+        211 => (10240, 4320, 25_000, false),
+        212 => (10240, 4320, 30_000, false),
+        213 => (10240, 4320, 48_000, false),
+        214 => (10240, 4320, 50_000, false),
+        215 => (10240, 4320, 60_000, false),
+        216 => (10240, 4320, 100_000, false),
+        217 => (10240, 4320, 120_000, false),
+        218 => (4096, 2160, 100_000, false),
+        219 => (4096, 2160, 120_000, false),
         _ => return None,
     };
 
@@ -1709,10 +1730,18 @@ mod tests {
 
     #[test]
     fn cta_extended_video_codes_do_not_alias_legacy_native_modes() {
+        let CtaVideoDescriptor::Known(mode) = &parse_cta_video_modes(&[193])[0] else {
+            panic!("VIC 193 should be mapped");
+        };
         assert_eq!(
-            parse_cta_video_modes(&[193]),
+            (mode.vic, mode.native, mode.width, mode.height),
+            (193, false, 5120, 2160)
+        );
+        assert_eq!(mode.refresh_millihz, 120_000);
+        assert_eq!(
+            parse_cta_video_modes(&[220]),
             vec![CtaVideoDescriptor::Unknown {
-                vic: 193,
+                vic: 220,
                 native: false
             }]
         );
