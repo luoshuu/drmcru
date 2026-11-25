@@ -1010,9 +1010,11 @@ impl Calc {
 
     // --- Vertical total calculator ------------------------------------------
 
-    /// Keeps the horizontal timing and pixel clock and stretches the vertical
-    /// back porch until the requested refresh is reached (quick frame
-    /// transport).
+    /// Keeps the horizontal timing and stretches the vertical back porch for
+    /// the requested refresh (quick frame transport). As in CRU, the existing
+    /// pixel clock only sizes the vertical total (rounded down); the clock is
+    /// then recomputed from that total so the refresh is at least the
+    /// requested one, which can move it slightly off the original clock.
     fn vertical_total(&mut self, current: &TimingDescriptor) -> bool {
         self.vertical_total_mode = true;
         self.h_front = i64::from(current.h_front_porch);
