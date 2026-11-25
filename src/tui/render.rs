@@ -985,9 +985,16 @@ impl App {
         let [body, actions] =
             Layout::vertical([Constraint::Min(12), Constraint::Length(3)]).areas(inner);
         let viewport = usize::from(body.height.max(1));
-        let max_scroll = dialog.lines.len().saturating_sub(viewport);
+        let paragraph = Paragraph::new(dialog.lines.join("\n")).wrap(Wrap { trim: false });
+        // Scroll by rendered rows: long lines wrap into several.
+        let len = paragraph.line_count(body.width);
+        let max_scroll = len.saturating_sub(viewport);
         let scroll = dialog.scroll.min(max_scroll);
-        let title = details_title(dialog, scroll, viewport);
+        if let Some(open) = self.details_dialog.as_mut() {
+            open.max_scroll = Some(max_scroll);
+            open.scroll = open.scroll.min(max_scroll);
+        }
+        let title = details_title(&dialog.title, len, scroll, viewport);
         frame.render_widget(
             Block::default()
                 .title(title)
@@ -996,9 +1003,7 @@ impl App {
             area,
         );
         frame.render_widget(
-            Paragraph::new(dialog.lines.join("\n"))
-                .wrap(Wrap { trim: false })
-                .scroll((scroll.min(usize::from(u16::MAX)) as u16, 0)),
+            paragraph.scroll((scroll.min(usize::from(u16::MAX)) as u16, 0)),
             body,
         );
 
@@ -1299,12 +1304,18 @@ impl App {
         for line in dialog.output.lines() {
             lines.push(line.to_string());
         }
-        let text = lines.join("\n");
+        let paragraph = Paragraph::new(lines.join("\n")).wrap(Wrap { trim: false });
+        let max_scroll = paragraph
+            .line_count(body.width)
+            .saturating_sub(usize::from(body.height.max(1)));
+        let scroll = dialog.scroll.min(max_scroll);
+        if let Some(open) = self.apply_result_dialog.as_mut() {
+            open.max_scroll = Some(max_scroll);
+            open.scroll = open.scroll.min(max_scroll);
+        }
 
         frame.render_widget(
-            Paragraph::new(text)
-                .scroll((dialog.scroll.min(u16::MAX as usize) as u16, 0))
-                .wrap(Wrap { trim: false }),
+            paragraph.scroll((scroll.min(usize::from(u16::MAX)) as u16, 0)),
             body,
         );
 
@@ -1381,15 +1392,14 @@ fn displayid_data_block_summary(displayid: &crate::models::DisplayIdBlock) -> St
     labels.join(", ")
 }
 
-fn details_title(dialog: &DetailsDialog, scroll: usize, viewport: usize) -> String {
-    let len = dialog.lines.len();
+fn details_title(title: &str, len: usize, scroll: usize, viewport: usize) -> String {
     if len <= viewport {
-        return dialog.title.clone();
+        return title.to_string();
     }
 
     let start = scroll.saturating_add(1).min(len);
     let end = (scroll + viewport).min(len);
     let up = if scroll > 0 { "↑" } else { " " };
     let down = if end < len { "↓" } else { " " };
-    format!("{} {up}{start}-{end}/{len}{down}", dialog.title)
+    format!("{title} {up}{start}-{end}/{len}{down}")
 }

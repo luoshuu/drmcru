@@ -1376,6 +1376,35 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_dialog_output_can_be_scrolled_to_the_end() {
+        let long = "word ".repeat(500);
+        let mut app = App::new(vec![monitor_with_cta_dtd()]);
+        app.details_dialog = Some(state::DetailsDialog::new(
+            "Long",
+            vec![long.clone(), "last line".to_string()],
+        ));
+        app.apply_result_dialog = Some(state::ApplyResultDialog::new(
+            SystemOperation::Install,
+            state::ApplyOutcome::Failed,
+            format!("{long}\nlast line"),
+        ));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+
+        let details = app.details_dialog.as_mut().unwrap();
+        details.scroll_by(10_000);
+        // Two logical lines, but the first wraps over many rendered rows.
+        assert!(details.scroll > 1, "{}", details.scroll);
+        assert_eq!(Some(details.scroll), details.max_scroll);
+
+        let result = app.apply_result_dialog.as_mut().unwrap();
+        result.scroll_by(10_000);
+        assert!(result.scroll > 8, "{}", result.scroll);
+        assert_eq!(Some(result.scroll), result.max_scroll);
+    }
+
+    #[test]
     fn compact_24_row_terminal_renders_cleanly() {
         let mut app = App::new(vec![monitor_with_cta_dtd()]);
         let mut terminal =
