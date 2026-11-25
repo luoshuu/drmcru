@@ -1314,9 +1314,10 @@ impl App {
     }
 
     pub(super) fn hit_test(&self, x: u16, y: u16) -> Option<Hitbox> {
+        // max_by_key keeps the last of equal maxima, so on a z tie the hitbox
+        // drawn last (on top) wins.
         self.hitboxes
             .iter()
-            .rev()
             .filter(|hitbox| !self.modal_open() || hitbox.z > 0)
             .filter(|hitbox| super::support::rect_contains(hitbox.rect, x, y))
             .max_by_key(|hitbox| hitbox.z)

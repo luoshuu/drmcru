@@ -956,6 +956,23 @@ mod tests {
     }
 
     #[test]
+    fn hit_test_prefers_the_later_hitbox_on_equal_z() {
+        let mut app = App::new(vec![monitor_with_cta_dtd()]);
+        let rect = Rect::new(0, 0, 10, 10);
+        app.push_hitbox(rect, HitTarget::MonitorSelector, 1);
+        app.push_hitbox(rect, HitTarget::DetailedRow(3), 1);
+        assert_eq!(
+            app.hit_test(5, 5).map(|hitbox| hitbox.target),
+            Some(HitTarget::DetailedRow(3))
+        );
+        app.push_hitbox(rect, HitTarget::StandardRow(1), 0);
+        assert_eq!(
+            app.hit_test(5, 5).map(|hitbox| hitbox.target),
+            Some(HitTarget::DetailedRow(3))
+        );
+    }
+
+    #[test]
     fn export_without_a_monitor_or_edid_has_an_actionable_error() {
         let mut app = App::new(Vec::new());
         app.export_selected_monitor();
