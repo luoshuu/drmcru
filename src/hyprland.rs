@@ -489,6 +489,14 @@ fn parse_mode(mode: &str) -> Option<ParsedMode> {
     })
 }
 
+/// Whether a Hyprland `availableModes` entry satisfies a configured mode, using
+/// the same tolerance as runtime mode switching.
+pub(crate) fn available_mode_matches_request(mode: &str, requested: &ModeRequest) -> bool {
+    parse_mode(mode).is_some_and(|parsed| {
+        mode_matches_request(parsed.width, parsed.height, parsed.refresh_hz, requested)
+    })
+}
+
 fn mode_matches_request(width: u32, height: u32, refresh_hz: f64, requested: &ModeRequest) -> bool {
     width == requested.width
         && height == requested.height

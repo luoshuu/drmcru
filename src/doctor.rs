@@ -1,5 +1,6 @@
 use crate::discovery;
 use crate::export::custom_edid_file_name;
+use crate::hyprland::{self, ModeRequest};
 use crate::hyprland_config;
 use crate::install::{self, InstalledOverrideStatus, SystemSupportReport, UninstallPlan};
 use crate::models::{ConnectorStatus, Monitor};
@@ -180,7 +181,7 @@ fn report_text(
                     && !hyprland
                         .available_modes
                         .iter()
-                        .any(|mode| available_mode_matches_request(mode, requested))
+                        .any(|mode| hyprland::available_mode_matches_request(mode, &requested))
                 {
                     lines.push(format!(
                         "   Hyprland config warning: requested mode {} is not currently exposed",
@@ -213,22 +214,15 @@ fn inspect_connector_override(connector: &str) -> InstalledOverrideStatus {
     install::inspect_installed_override(&plan)
 }
 
-fn parse_mode_request(mode: &str) -> Option<(u32, u32, f64)> {
+fn parse_mode_request(mode: &str) -> Option<ModeRequest> {
     let (size, refresh) = mode.trim().split_once('@')?;
     let (width, height) = size.split_once('x')?;
     let refresh = refresh.trim_end_matches(['H', 'h', 'Z', 'z']);
-    Some((
+    Some(ModeRequest::new(
         width.parse().ok()?,
         height.parse().ok()?,
         refresh.parse().ok()?,
     ))
-}
-
-fn available_mode_matches_request(mode: &str, requested: (u32, u32, f64)) -> bool {
-    let Some((width, height, refresh_hz)) = parse_mode_request(mode) else {
-        return false;
-    };
-    width == requested.0 && height == requested.1 && (refresh_hz - requested.2).abs() < 0.02
 }
 
 fn yes_no(value: bool) -> &'static str {
@@ -317,14 +311,13 @@ mod tests {
     }
 
     #[test]
-    fn available_mode_matching_handles_hyprland_suffixes() {
-        assert!(available_mode_matches_request(
-            "2560x1440@165.00Hz",
-            (2560, 1440, 165.0)
-        ));
-        assert!(!available_mode_matches_request(
-            "2560x1440@60.00Hz",
-            (2560, 1440, 90.0)
-        ));
+    fn available_mode_matching_uses_runtime_switch_tolerance() {
+        let matches = |mode: &str, request: &str| {
+            hyprland::available_mode_matches_request(mode, &parse_mode_request(request).unwrap())
+        };
+        assert!(matches("2560x1440@165.00Hz", "2560x1440@165"));
+        assert!(!matches("2560x1440@60.00Hz", "2560x1440@90"));
+        // Mode switching accepts this pair, so doctor must not flag it.
+        assert!(matches("1920x1080@239.76Hz", "1920x1080@240"));
     }
 }
