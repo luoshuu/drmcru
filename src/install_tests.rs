@@ -71,10 +71,12 @@ impl ScriptFixture {
             fixture.dir.join("common-functions"),
             r#"
 load_config() {
+    [ ! -e "$TEST_ROOT/fail-load-config" ] || return 1
     ESP_PATH="$TEST_ROOT/boot"
     ENABLE_UKI="$TEST_UKI"
     CUSTOM_UKI_NAME="${TEST_CUSTOM_UKI_NAME:-}"
     MKINITCPIO_FALLBACK="$TEST_FALLBACK"
+    if [ -f "$TEST_ROOT/extra-limine-config" ]; then set -a; source "$TEST_ROOT/extra-limine-config"; set +a; fi
 }
 check_boot_partition() { return 0; }
 is_uefi() { [ "$TEST_UKI" = yes ]; }
@@ -307,6 +309,32 @@ fn entry_tool_cleanup_of_initrd_and_duplicate_arguments_is_expected() {
         let own = fs::read_to_string(fixture.dir.join("default.conf")).unwrap();
         assert!(own.contains("initrd=/intel-ucode.img"), "{own}");
     }
+}
+#[test]
+fn limine_config_cannot_override_installer_variables() {
+    let fixture = ScriptFixture::new();
+    fs::write(
+        fixture.dir.join("extra-limine-config"),
+        "OPERATION=remove\nEDID_NAME=hijacked.bin\nCONNECTOR=HDMI-A-9\nENTRY_TOOL_BIN=/bin/false\nFIRMWARE_ROOT=/nonexistent\nKEYS=bogus\n",
+    )
+    .unwrap();
+    success(&fixture.run(false));
+    assert_eq!(fs::read(fixture.firmware()).unwrap(), b"new-edid");
+    let menu = fs::read_to_string(fixture.dir.join("limine.conf")).unwrap();
+    assert!(menu.contains("drm.edid_firmware=DP-1:edid/drmcru_custom_DP-1.bin"));
+    assert!(!menu.contains("hijacked"));
+}
+#[test]
+fn failing_limine_config_load_stops_before_changes() {
+    let fixture = ScriptFixture::new();
+    let before = fixture.boot();
+    fs::write(fixture.dir.join("fail-load-config"), "").unwrap();
+    let output = fixture.run(false);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Could not load the Limine configuration")
+    );
+    assert_eq!(fixture.boot(), before);
 }
 #[test]
 fn zero_exit_without_a_built_image_is_rejected_and_rolled_back() {

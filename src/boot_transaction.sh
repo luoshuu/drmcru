@@ -219,7 +219,27 @@ for directory in "$MKINIT_DROPIN_DIR" "$LIMINE_DROPIN_DIR" "${LIMINE_DEFAULT_CON
 done
 # This is a root-owned library shipped by the supported Limine package.
 source "$LIMINE_FUNCTIONS"
-load_config
+# load_config exports every KEY=VALUE it reads. Run it in a subshell and copy
+# back only the settings used here so configs cannot replace installer state.
+load_limine_settings() {
+    local entry name loaded=0
+    while IFS= read -r -d '' entry; do
+        name="${entry%%=*}"
+        case "$name" in
+            ESP_PATH|ENABLE_UKI|CUSTOM_UKI_NAME|MKINITCPIO_FALLBACK|MKINITCPIO_UKI_OPTIONS)
+                printf -v "$name" '%s' "${entry#*=}"; export "${name?}" ;;
+            .loaded) loaded=1 ;;
+        esac
+    done < <(
+        load_config >&2 || exit 1
+        for name in ESP_PATH ENABLE_UKI CUSTOM_UKI_NAME MKINITCPIO_FALLBACK MKINITCPIO_UKI_OPTIONS; do
+            [ -z "${!name+x}" ] || printf '%s=%s\0' "$name" "${!name}"
+        done
+        printf '.loaded=\0'
+    )
+    [ "$loaded" -eq 1 ] || die "Could not load the Limine configuration"
+}
+load_limine_settings
 resolved_esp="$(realpath -e -- "$ESP_PATH")"; resolved_boot="$(realpath -e -- "$BOOT_ROOT")"
 [ "$resolved_esp" = "$resolved_boot" ] || die "Automatic installation currently requires the Limine boot partition at $BOOT_ROOT"
 check_boot_partition "$BOOT_ROOT"
