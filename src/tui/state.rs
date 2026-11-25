@@ -117,12 +117,28 @@ impl ApplyConfirmDialog {
 #[derive(Debug, Clone)]
 pub(super) struct ApplyResultDialog {
     pub(super) operation: SystemOperation,
-    pub(super) success: bool,
+    pub(super) outcome: ApplyOutcome,
     pub(super) output: String,
     pub(super) scroll: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ApplyOutcome {
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
 impl ApplyResultDialog {
+    pub(super) fn new(operation: SystemOperation, outcome: ApplyOutcome, output: String) -> Self {
+        Self {
+            operation,
+            outcome,
+            output,
+            scroll: 0,
+        }
+    }
+
     pub(super) fn scroll_by(&mut self, delta: isize) {
         let max_scroll = self.output.lines().count().saturating_add(5);
         if delta < 0 {

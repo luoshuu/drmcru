@@ -1344,13 +1344,31 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_apply_shows_a_result_and_ends_progress() {
+        let mut app = App::new(vec![monitor_with_cta_dtd()]);
+        let (tx, rx) = mpsc::channel();
+        app.install_receiver = Some(rx);
+        app.applying_in_progress = true;
+        app.applying_operation = Some(SystemOperation::Install);
+        tx.send((SystemOperation::Install, Err(InstallError::Cancelled)))
+            .unwrap();
+
+        app.poll_install_result();
+
+        assert!(!app.applying_in_progress);
+        assert!(app.install_receiver.is_none());
+        let dialog = app.apply_result_dialog.as_ref().unwrap();
+        assert_eq!(dialog.outcome, state::ApplyOutcome::Cancelled);
+        assert!(app.status.contains("cancelled"));
+    }
+
+    #[test]
     fn apply_result_dialog_clamps_downward_scroll() {
-        let mut dialog = state::ApplyResultDialog {
-            operation: SystemOperation::Install,
-            success: true,
-            output: "line 1\nline 2\nline 3".to_string(),
-            scroll: 0,
-        };
+        let mut dialog = state::ApplyResultDialog::new(
+            SystemOperation::Install,
+            state::ApplyOutcome::Succeeded,
+            "line 1\nline 2\nline 3".to_string(),
+        );
         dialog.scroll_by(10_000);
         assert_eq!(dialog.scroll, 8);
         dialog.scroll_by(-10_000);

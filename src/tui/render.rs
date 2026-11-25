@@ -1,7 +1,7 @@
 use super::state::{
-    ApplyConfirmDialog, ApplyResultDialog, DetailedResolutionEditor, DetailsDialog, EditorField,
-    ExportConfirmDialog, ExportDialog, ImportDialog, ModalButton, StandardResolutionEditor,
-    SystemOperation,
+    ApplyConfirmDialog, ApplyOutcome, ApplyResultDialog, DetailedResolutionEditor, DetailsDialog,
+    EditorField, ExportConfirmDialog, ExportDialog, ImportDialog, ModalButton,
+    StandardResolutionEditor, SystemOperation,
 };
 use super::support::{center_label, centered_rect, focus_style, inner_rect, row_style};
 use super::{
@@ -1228,19 +1228,24 @@ impl App {
         let area = centered_rect(frame.area(), 92, 18);
         frame.render_widget(Clear, area);
 
-        let border_color = if dialog.success {
-            Color::Green
-        } else {
-            Color::Red
+        let border_color = match dialog.outcome {
+            ApplyOutcome::Succeeded => Color::Green,
+            ApplyOutcome::Failed => Color::Red,
+            ApplyOutcome::Cancelled => Color::Yellow,
         };
-        let title = match (dialog.operation, dialog.success) {
-            (SystemOperation::Install, true) => "Install EDID — Success",
-            (SystemOperation::Install, false) => "Install EDID — Failed",
-            (SystemOperation::Update, true) => "Update EDID — Success",
-            (SystemOperation::Update, false) => "Update EDID — Failed",
-            (SystemOperation::Uninstall, true) => "Uninstall EDID — Success",
-            (SystemOperation::Uninstall, false) => "Uninstall EDID — Failed",
+        let operation = match dialog.operation {
+            SystemOperation::Install => "Install",
+            SystemOperation::Update => "Update",
+            SystemOperation::Uninstall => "Uninstall",
         };
+        let title = format!(
+            "{operation} EDID — {}",
+            match dialog.outcome {
+                ApplyOutcome::Succeeded => "Success",
+                ApplyOutcome::Failed => "Failed",
+                ApplyOutcome::Cancelled => "Cancelled",
+            }
+        );
 
         frame.render_widget(
             Block::default()
@@ -1260,7 +1265,7 @@ impl App {
             Layout::vertical([Constraint::Min(10), Constraint::Length(3)]).areas(inner);
 
         let mut lines: Vec<String> = Vec::new();
-        if dialog.success {
+        if dialog.outcome == ApplyOutcome::Succeeded {
             match dialog.operation {
                 SystemOperation::Install => {
                     lines.push("Custom EDID installed successfully!".to_string());
@@ -1281,6 +1286,8 @@ impl App {
                     lines.push("Reboot to return to the monitor's normal EDID.".to_string());
                 }
             }
+        } else if dialog.outcome == ApplyOutcome::Cancelled {
+            lines.push(format!("{operation} cancelled."));
         } else {
             lines.push(match dialog.operation {
                 SystemOperation::Install => "Installation failed. Details:".to_string(),

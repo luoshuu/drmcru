@@ -1,7 +1,7 @@
 use super::state::{
-    ApplyConfirmDialog, ApplyResultDialog, DetailedResolutionEditor, DetailsDialog, EditorMode,
-    ExportConfirmDialog, ExportDialog, ImportDialog, StandardEditorMode, StandardResolutionEditor,
-    SystemOperation,
+    ApplyConfirmDialog, ApplyOutcome, ApplyResultDialog, DetailedResolutionEditor, DetailsDialog,
+    EditorMode, ExportConfirmDialog, ExportDialog, ImportDialog, StandardEditorMode,
+    StandardResolutionEditor, SystemOperation,
 };
 use super::{
     App, ExtensionRow, FocusArea, ModeKey, ModeProvenance, PendingSystemAction, SystemExecution,
@@ -1528,12 +1528,11 @@ impl App {
             .cloned()
             .collect::<Vec<_>>();
         if !validation_errors.is_empty() {
-            self.apply_result_dialog = Some(ApplyResultDialog {
+            self.apply_result_dialog = Some(ApplyResultDialog::new(
                 operation,
-                success: false,
-                output: validation_errors.join("\n"),
-                scroll: 0,
-            });
+                ApplyOutcome::Failed,
+                validation_errors.join("\n"),
+            ));
             self.status =
                 "Apply blocked because the working EDID has validation errors.".to_string();
             return;
@@ -1571,12 +1570,11 @@ impl App {
             self.export_dialog = None;
             self.apply_confirm_dialog = None;
             self.pending_system_action = None;
-            self.apply_result_dialog = Some(ApplyResultDialog {
+            self.apply_result_dialog = Some(ApplyResultDialog::new(
                 operation,
-                success: false,
-                output: support.report_text(),
-                scroll: 0,
-            });
+                ApplyOutcome::Failed,
+                support.report_text(),
+            ));
             self.status =
                 "Automatic Apply is unsupported on this system. Review the details.".to_string();
             return;
@@ -1648,12 +1646,11 @@ impl App {
             self.export_dialog = None;
             self.apply_confirm_dialog = None;
             self.pending_system_action = None;
-            self.apply_result_dialog = Some(ApplyResultDialog {
-                operation: SystemOperation::Uninstall,
-                success: false,
-                output: support.report_text(),
-                scroll: 0,
-            });
+            self.apply_result_dialog = Some(ApplyResultDialog::new(
+                SystemOperation::Uninstall,
+                ApplyOutcome::Failed,
+                support.report_text(),
+            ));
             self.status = "Automatic uninstall is unsupported on this system. Review the details."
                 .to_string();
             return;
@@ -1751,12 +1748,15 @@ impl App {
                 self.applying_operation = None;
                 self.install_receiver = None;
                 self.refresh_override_statuses();
-                self.apply_result_dialog = Some(ApplyResultDialog {
+                self.apply_result_dialog = Some(ApplyResultDialog::new(
                     operation,
-                    success: report.success,
-                    output: report.output,
-                    scroll: 0,
-                });
+                    if report.success {
+                        ApplyOutcome::Succeeded
+                    } else {
+                        ApplyOutcome::Failed
+                    },
+                    report.output,
+                ));
                 self.status = match operation {
                     SystemOperation::Install => {
                         "Install complete. Reboot to activate the custom EDID."
@@ -1774,6 +1774,12 @@ impl App {
                 self.applying_in_progress = false;
                 self.applying_operation = None;
                 self.install_receiver = None;
+                self.refresh_override_statuses();
+                self.apply_result_dialog = Some(ApplyResultDialog::new(
+                    operation,
+                    ApplyOutcome::Cancelled,
+                    "Authentication was dismissed. No system files were changed.".to_string(),
+                ));
                 self.status = match operation {
                     SystemOperation::Install => "Install cancelled — authentication was dismissed.",
                     SystemOperation::Update => "Update cancelled — authentication was dismissed.",
@@ -1788,12 +1794,11 @@ impl App {
                 self.applying_operation = None;
                 self.install_receiver = None;
                 self.refresh_override_statuses();
-                self.apply_result_dialog = Some(ApplyResultDialog {
+                self.apply_result_dialog = Some(ApplyResultDialog::new(
                     operation,
-                    success: false,
-                    output: error.to_string(),
-                    scroll: 0,
-                });
+                    ApplyOutcome::Failed,
+                    error.to_string(),
+                ));
                 self.status = match operation {
                     SystemOperation::Install => format!("Install failed: {error}"),
                     SystemOperation::Update => format!("Update failed: {error}"),
