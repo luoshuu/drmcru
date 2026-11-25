@@ -287,6 +287,28 @@ fn staged_install_preserves_fallback_arguments_and_keeps_recovery() {
     assert!(!fixture.dir.join("locks/package.lock").exists());
 }
 #[test]
+fn entry_tool_cleanup_of_initrd_and_duplicate_arguments_is_expected() {
+    const ARGS: &str = "root=UUID=test initrd=/intel-ucode.img quiet quiet splash";
+    for uki in ["no", "yes"] {
+        let fixture = ScriptFixture::new();
+        fs::write(fixture.dir.join("kernel-cmdline"), ARGS).unwrap();
+        success(&fixture.run_options(false, "DP-1", &[("TEST_UKI", uki)]));
+        let menu = fs::read_to_string(fixture.dir.join("limine.conf")).unwrap();
+        let installed = menu
+            .lines()
+            .filter(|line| line.contains("drm.edid_firmware="))
+            .collect::<Vec<_>>();
+        assert!(!installed.is_empty(), "{menu}");
+        for line in installed {
+            assert_eq!(line.matches("quiet").count(), 1, "{line}");
+            assert_eq!(line.contains("initrd="), uki == "yes", "{line}");
+        }
+        // The source configuration keeps initrd= so the entry tool can use it.
+        let own = fs::read_to_string(fixture.dir.join("default.conf")).unwrap();
+        assert!(own.contains("initrd=/intel-ucode.img"), "{own}");
+    }
+}
+#[test]
 fn zero_exit_without_a_built_image_is_rejected_and_rolled_back() {
     let fixture = ScriptFixture::new();
     let before = fixture.boot();

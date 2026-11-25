@@ -28,6 +28,13 @@ function token(raw, inherited,    normalized,value,n,parts,i,key,seen) {
             seen[key] = 1
         }
     } else if (!inherited) {
+        # limine-entry-tool cleans parameters before writing cmdline: it drops
+        # initrd= for non-UKI entries and keeps only the first copy of a token.
+        if (clean) {
+            if (strip_initrd && index(normalized, "initrd=") == 1) return
+            if (raw in kept) return
+            kept[raw] = 1
+        }
         others = others (others == "" ? "" : " ") raw
     }
 }

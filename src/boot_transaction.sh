@@ -80,6 +80,9 @@ cmdline() {
     printf '%s\n' "$output" | tail -n 1
 }
 canonical() { printf '%s\n' "$1" | awk -v operation=keep "$CMDLINE_AWK"; }
+# Arguments as limine-entry-tool writes them; used only for verification.
+STRIP_INITRD=1
+effective() { printf '%s\n' "$1" | awk -v operation=keep -v clean=1 -v strip_initrd="$STRIP_INITRD" "$CMDLINE_AWK"; }
 old_value() {
     awk -v key="$1" '
         {
@@ -158,7 +161,7 @@ check_image() {
         "$OBJCOPY_BIN" --only-section=.cmdline -O binary "$image" "$TX/embedded-cmdline"
         embedded="$(tr -d '\000' < "$TX/embedded-cmdline")"
         if [ "$EMBED_CMDLINE" -eq 1 ]; then
-            [ "$(canonical "$embedded")" = "${EXPECTED_CMDLINES[$key]}" ] || die "UKI command line differs for $key"
+            [ "$(effective "$embedded")" = "${EXPECTED_CMDLINES[$key]}" ] || die "UKI command line differs for $key"
         else
             [ -z "$embedded" ] || die "Unexpected embedded UKI command line for $key"
         fi
@@ -179,7 +182,7 @@ check_installed_entry() {
     awk -v wanted="$relative" "$ENTRY_AWK" "$LIMINE" > "$TX/installed-entry"
     actual="$(sed -n 's/^[[:space:]]*cmdline:[[:space:]]*//p' "$TX/installed-entry" | tail -n1)"
     if [ "$IMAGE_KIND" != uki ] || [ "$EMBED_CMDLINE" -eq 0 ] || [ -n "$actual" ]; then
-        [ "$(canonical "$actual")" = "${EXPECTED_CMDLINES[$key]}" ] || die "Installed boot arguments differ for $key"
+        [ "$(effective "$actual")" = "${EXPECTED_CMDLINES[$key]}" ] || die "Installed boot arguments differ for $key"
     fi
 }
 refresh_hashes() {
@@ -235,7 +238,7 @@ if [ -n "${CUSTOM_UKI_NAME:-}" ]; then
 fi
 IMAGE_KIND=initramfs; EMBED_CMDLINE=1
 if [ "${ENABLE_UKI:-no}" = yes ] && is_uefi; then
-    IMAGE_KIND=uki
+    IMAGE_KIND=uki; STRIP_INITRD=0
     if is_sb_installed && is_snapper_installed; then EMBED_CMDLINE=0; fi
 fi
 declare -a UKI_OPTIONS=()
@@ -370,7 +373,7 @@ for key in "${KEYS[@]}"; do
         END { print result }
     ')"
     expected="$(printf '%s\n%s\n' "$base" "$inherited" | RETAINED_OTHERS="$retained" awk -v operation="$OPERATION" -v connector="$CONNECTOR" -v firmware="edid/$EDID_NAME" -v suppressed="$removals" -v replace_others=1 "$CMDLINE_AWK")"
-    EXPECTED_CMDLINES[$key]="$expected"
+    EXPECTED_CMDLINES[$key]="$(effective "$expected")"
     contribution="$(printf '\n%s\n' "$inherited" | awk -v operation="$OPERATION" -v connector="$CONNECTOR" -v firmware="edid/$EDID_NAME" -v suppressed="$removals" "$CMDLINE_AWK")"
     [ -z "$contribution" ] || printf '# drmcru-map[%s]= %s\n' "$key" "$contribution" >> "$TX/new-owned.conf"
     [ -z "$extra" ] || printf '# drmcru-extra[%s]=%s\n' "$key" "$extra" >> "$TX/new-owned.conf"
@@ -395,7 +398,7 @@ if [ "$NEED_COMMAND_BLOCK" -eq 1 ]; then
 fi
 for key in "${KEYS[@]}"; do
     current="$(cmdline "$key")"
-    [ "$(canonical "$current")" = "${EXPECTED_CMDLINES[$key]}" ] || die "A higher-priority Limine setting overrides $key; use Export"
+    [ "$(effective "$current")" = "${EXPECTED_CMDLINES[$key]}" ] || die "A higher-priority Limine setting overrides $key; use Export"
 done
 if [ "$OPERATION" = add ]; then
     backup_file "$FIRMWARE_TARGET"
@@ -557,7 +560,7 @@ cmp -s -- "$TX/hashed-menu" "$LIMINE" || die "A boot hook changed verified resou
 grep -q '^# BEGIN drmcru recovery$' "$LIMINE" || die "A boot hook removed the recovery entry"
 for key in "${KEYS[@]}"; do
     current="$(cmdline "$key")"
-    [ "$(canonical "$current")" = "${EXPECTED_CMDLINES[$key]}" ] || die "A boot hook changed kernel arguments for $key"
+    [ "$(effective "$current")" = "${EXPECTED_CMDLINES[$key]}" ] || die "A boot hook changed kernel arguments for $key"
 done
 if [ "$OPERATION" = add ]; then check_mapping "$CONNECTOR:edid/$EDID_NAME"; fi
 sync -f "$BOOT_ROOT"

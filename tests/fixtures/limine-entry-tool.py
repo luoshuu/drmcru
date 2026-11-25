@@ -32,6 +32,16 @@ def resolve(key):
         return values['fallback'].strip()
     return values.get('default', (root / 'kernel-cmdline').read_text()).strip()
 
+def clean(cmdline, uki):
+    """Mirror BootOptions.cleanKernelParameters() applied when writing entries."""
+    kept = []
+    for token in re.findall(r'(?:[^\s"\']|"[^"]*"|\'[^\']*\')+', cmdline):
+        if not uki and token.strip('"\'').startswith('initrd='):
+            continue
+        if token not in kept:
+            kept.append(token)
+    return ' '.join(kept)
+
 if args[0] == '--get-cmdline':
     if (root / 'fail-query').exists():
         raise SystemExit(42)
@@ -68,13 +78,13 @@ if args[0] == '--add-kernel':
     target = directory / Path(image).name
     shutil.copyfile(image, target)
     lines = [f'/{key}', '  protocol: linux', f'  path: boot():/{machine}/{name}/vmlinuz',
-             f'  module_path: boot():/{target.relative_to(boot)}', f'  cmdline: {resolve(key)}']
+             f'  module_path: boot():/{target.relative_to(boot)}', f'  cmdline: {clean(resolve(key), False)}']
 elif args[0] == '--add-uki':
     key, image = args[1:3]
     target = boot / 'EFI/Linux' / f'{uki_prefix}_{key}.efi'
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(image, target)
-    lines = [f'/{key}', '  protocol: efi', f'  path: boot():/{target.relative_to(boot)}', f'  cmdline: {resolve(key)}']
+    lines = [f'/{key}', '  protocol: efi', f'  path: boot():/{target.relative_to(boot)}', f'  cmdline: {clean(resolve(key), True)}']
 else:
     raise SystemExit(f'Unexpected Limine command: {args}')
 
