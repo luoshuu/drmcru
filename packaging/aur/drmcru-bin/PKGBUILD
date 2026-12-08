@@ -1,4 +1,4 @@
-# Maintainer: Lorenzo Golluscio <149246609+ssupt@users.noreply.github.com>
+# Maintainer: Lorenzo Golluscio <149246609+luoshuu@users.noreply.github.com>
 
 pkgname=drmcru-bin
 _pkgname=drmcru
@@ -6,7 +6,7 @@ pkgver=0.1.7
 pkgrel=1
 pkgdesc="Linux DRM/KMS custom resolution and EDID override utility"
 arch=('x86_64')
-url="https://github.com/ssupt/drmcru"
+url="https://github.com/luoshuu/drmcru"
 license=('GPL-3.0-or-later')
 provides=("drmcru=${pkgver}")
 conflicts=('drmcru')

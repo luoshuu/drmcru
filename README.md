@@ -34,11 +34,11 @@ yay -S drmcru-bin
 ```
 
 Download the portable x86-64 binary from the
-[latest release](https://github.com/ssupt/drmcru/releases/tag/v0.1.7):
+[latest release](https://github.com/luoshuu/drmcru/releases/tag/v0.1.7):
 
 ```sh
-curl -LO https://github.com/ssupt/drmcru/releases/download/v0.1.7/drmcru-0.1.7-x86_64-unknown-linux-musl
-curl -LO https://github.com/ssupt/drmcru/releases/download/v0.1.7/SHA256SUMS
+curl -LO https://github.com/luoshuu/drmcru/releases/download/v0.1.7/drmcru-0.1.7-x86_64-unknown-linux-musl
+curl -LO https://github.com/luoshuu/drmcru/releases/download/v0.1.7/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 chmod +x drmcru-0.1.7-x86_64-unknown-linux-musl
 ./drmcru-0.1.7-x86_64-unknown-linux-musl doctor
@@ -62,7 +62,7 @@ can hide the active Hyprland session and create root-owned exports.
 Rust 1.88 or newer is required.
 
 ```sh
-git clone https://github.com/ssupt/drmcru.git
+git clone https://github.com/luoshuu/drmcru.git
 cd drmcru
 cargo build --release
 ./target/release/drmcru doctor
