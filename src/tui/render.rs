@@ -1,7 +1,7 @@
 use super::state::{
-    ApplyConfirmDialog, ApplyResultDialog, DetailedResolutionEditor, DetailsDialog, EditorField,
-    ExportConfirmDialog, ExportDialog, ImportDialog, ModalButton, StandardResolutionEditor,
-    SystemOperation,
+    ApplyConfirmDialog, ApplyOutcome, ApplyResultDialog, DetailedResolutionEditor, DetailsDialog,
+    EditorField, ExportConfirmDialog, ExportDialog, ImportDialog, ModalButton,
+    StandardResolutionEditor, SystemOperation,
 };
 use super::support::{center_label, centered_rect, focus_style, inner_rect, row_style};
 use super::{
@@ -986,9 +986,16 @@ impl App {
         let [body, actions] =
             Layout::vertical([Constraint::Min(12), Constraint::Length(3)]).areas(inner);
         let viewport = usize::from(body.height.max(1));
-        let max_scroll = dialog.lines.len().saturating_sub(viewport);
+        let paragraph = Paragraph::new(dialog.lines.join("\n")).wrap(Wrap { trim: false });
+        // Scroll by rendered rows: long lines wrap into several.
+        let len = paragraph.line_count(body.width);
+        let max_scroll = len.saturating_sub(viewport);
         let scroll = dialog.scroll.min(max_scroll);
-        let title = details_title(dialog, scroll, viewport);
+        if let Some(open) = self.details_dialog.as_mut() {
+            open.max_scroll = Some(max_scroll);
+            open.scroll = open.scroll.min(max_scroll);
+        }
+        let title = details_title(&dialog.title, len, scroll, viewport);
         frame.render_widget(
             Block::default()
                 .title(title)
@@ -997,9 +1004,7 @@ impl App {
             area,
         );
         frame.render_widget(
-            Paragraph::new(dialog.lines.join("\n"))
-                .wrap(Wrap { trim: false })
-                .scroll((scroll.min(usize::from(u16::MAX)) as u16, 0)),
+            paragraph.scroll((scroll.min(usize::from(u16::MAX)) as u16, 0)),
             body,
         );
 
@@ -1145,7 +1150,13 @@ impl App {
             / 100) as usize;
         let spinner = spinner_frames[tick % spinner_frames.len()];
 
-        let text = format!("{spinner} {verb}...\n\n  Authenticate in the popup to continue.");
+        let hint = if self.quit_armed_during_apply {
+            "Press q again to quit without waiting."
+        } else {
+            "Press q twice to quit without waiting."
+        };
+        let text =
+            format!("{spinner} {verb}...\n\n  Authenticate in the popup to continue.\n  {hint}");
         frame.render_widget(
             Paragraph::new(text)
                 .style(Style::default().fg(Color::Cyan))
@@ -1223,19 +1234,24 @@ impl App {
         let area = centered_rect(frame.area(), 92, 18);
         frame.render_widget(Clear, area);
 
-        let border_color = if dialog.success {
-            Color::Green
-        } else {
-            Color::Red
+        let border_color = match dialog.outcome {
+            ApplyOutcome::Succeeded => Color::Green,
+            ApplyOutcome::Failed => Color::Red,
+            ApplyOutcome::Cancelled => Color::Yellow,
         };
-        let title = match (dialog.operation, dialog.success) {
-            (SystemOperation::Install, true) => "Install EDID — Success",
-            (SystemOperation::Install, false) => "Install EDID — Failed",
-            (SystemOperation::Update, true) => "Update EDID — Success",
-            (SystemOperation::Update, false) => "Update EDID — Failed",
-            (SystemOperation::Uninstall, true) => "Uninstall EDID — Success",
-            (SystemOperation::Uninstall, false) => "Uninstall EDID — Failed",
+        let operation = match dialog.operation {
+            SystemOperation::Install => "Install",
+            SystemOperation::Update => "Update",
+            SystemOperation::Uninstall => "Uninstall",
         };
+        let title = format!(
+            "{operation} EDID — {}",
+            match dialog.outcome {
+                ApplyOutcome::Succeeded => "Success",
+                ApplyOutcome::Failed => "Failed",
+                ApplyOutcome::Cancelled => "Cancelled",
+            }
+        );
 
         frame.render_widget(
             Block::default()
@@ -1255,7 +1271,7 @@ impl App {
             Layout::vertical([Constraint::Min(10), Constraint::Length(3)]).areas(inner);
 
         let mut lines: Vec<String> = Vec::new();
-        if dialog.success {
+        if dialog.outcome == ApplyOutcome::Succeeded {
             match dialog.operation {
                 SystemOperation::Install => {
                     lines.push("Custom EDID installed successfully!".to_string());
@@ -1276,6 +1292,8 @@ impl App {
                     lines.push("Reboot to return to the monitor's normal EDID.".to_string());
                 }
             }
+        } else if dialog.outcome == ApplyOutcome::Cancelled {
+            lines.push(format!("{operation} cancelled."));
         } else {
             lines.push(match dialog.operation {
                 SystemOperation::Install => "Installation failed. Details:".to_string(),
@@ -1287,12 +1305,18 @@ impl App {
         for line in dialog.output.lines() {
             lines.push(line.to_string());
         }
-        let text = lines.join("\n");
+        let paragraph = Paragraph::new(lines.join("\n")).wrap(Wrap { trim: false });
+        let max_scroll = paragraph
+            .line_count(body.width)
+            .saturating_sub(usize::from(body.height.max(1)));
+        let scroll = dialog.scroll.min(max_scroll);
+        if let Some(open) = self.apply_result_dialog.as_mut() {
+            open.max_scroll = Some(max_scroll);
+            open.scroll = open.scroll.min(max_scroll);
+        }
 
         frame.render_widget(
-            Paragraph::new(text)
-                .scroll((dialog.scroll.min(u16::MAX as usize) as u16, 0))
-                .wrap(Wrap { trim: false }),
+            paragraph.scroll((scroll.min(usize::from(u16::MAX)) as u16, 0)),
             body,
         );
 
@@ -1309,9 +1333,10 @@ impl App {
     }
 
     pub(super) fn hit_test(&self, x: u16, y: u16) -> Option<Hitbox> {
+        // max_by_key keeps the last of equal maxima, so on a z tie the hitbox
+        // drawn last (on top) wins.
         self.hitboxes
             .iter()
-            .rev()
             .filter(|hitbox| !self.modal_open() || hitbox.z > 0)
             .filter(|hitbox| super::support::rect_contains(hitbox.rect, x, y))
             .max_by_key(|hitbox| hitbox.z)
@@ -1368,15 +1393,14 @@ fn displayid_data_block_summary(displayid: &crate::models::DisplayIdBlock) -> St
     labels.join(", ")
 }
 
-fn details_title(dialog: &DetailsDialog, scroll: usize, viewport: usize) -> String {
-    let len = dialog.lines.len();
+fn details_title(title: &str, len: usize, scroll: usize, viewport: usize) -> String {
     if len <= viewport {
-        return dialog.title.clone();
+        return title.to_string();
     }
 
     let start = scroll.saturating_add(1).min(len);
     let end = (scroll + viewport).min(len);
     let up = if scroll > 0 { "↑" } else { " " };
     let down = if end < len { "↓" } else { " " };
-    format!("{} {up}{start}-{end}/{len}{down}", dialog.title)
+    format!("{title} {up}{start}-{end}/{len}{down}")
 }

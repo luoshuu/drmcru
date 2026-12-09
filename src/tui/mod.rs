@@ -53,6 +53,7 @@ pub struct App {
     apply_confirm_dialog: Option<ApplyConfirmDialog>,
     apply_result_dialog: Option<ApplyResultDialog>,
     applying_in_progress: bool,
+    quit_armed_during_apply: bool,
     applying_operation: Option<SystemOperation>,
     pending_system_action: Option<PendingSystemAction>,
     install_receiver:
@@ -222,6 +223,7 @@ impl App {
             apply_confirm_dialog: None,
             apply_result_dialog: None,
             applying_in_progress: false,
+            quit_armed_during_apply: false,
             applying_operation: None,
             pending_system_action: None,
             install_receiver: None,
@@ -244,7 +246,9 @@ impl App {
                         if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
                     {
                         if self.applying_in_progress {
-                            // Swallow all keys while install is running
+                            if self.handle_applying_key(key) {
+                                break;
+                            }
                         } else if self.vrr_editor.is_some() {
                             self.handle_vrr_editor_key(key);
                         } else if self.detailed_editor.is_some() {
@@ -914,6 +918,61 @@ mod tests {
     }
 
     #[test]
+    fn import_without_a_monitor_reports_an_error_and_stores_nothing() {
+        let mut app = App::new(Vec::new());
+        app.open_import_dialog();
+        app.import_dialog
+            .as_mut()
+            .unwrap()
+            .path
+            .set("/nonexistent/edid.bin".to_string());
+        app.apply_import_dialog();
+
+        assert!(app.status.starts_with("Import failed: no monitor selected"));
+        assert!(app.import_dialog.is_some());
+        assert!(app.workspaces.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn quit_needs_a_second_press_while_a_system_action_runs() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut app = App::new(vec![monitor_with_cta_dtd()]);
+        app.applying_in_progress = true;
+        let delete = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE);
+        let quit = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE);
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+
+        assert!(!app.handle_applying_key(delete));
+        assert!(!app.quit_armed_during_apply);
+        assert!(!app.handle_applying_key(quit));
+        assert!(app.quit_armed_during_apply);
+        assert!(app.handle_applying_key(ctrl_c));
+
+        app.quit_armed_during_apply = false;
+        assert!(!app.handle_applying_key(ctrl_c));
+        assert!(!app.handle_applying_key(delete));
+        assert!(!app.quit_armed_during_apply);
+    }
+
+    #[test]
+    fn hit_test_prefers_the_later_hitbox_on_equal_z() {
+        let mut app = App::new(vec![monitor_with_cta_dtd()]);
+        let rect = Rect::new(0, 0, 10, 10);
+        app.push_hitbox(rect, HitTarget::MonitorSelector, 1);
+        app.push_hitbox(rect, HitTarget::DetailedRow(3), 1);
+        assert_eq!(
+            app.hit_test(5, 5).map(|hitbox| hitbox.target),
+            Some(HitTarget::DetailedRow(3))
+        );
+        app.push_hitbox(rect, HitTarget::StandardRow(1), 0);
+        assert_eq!(
+            app.hit_test(5, 5).map(|hitbox| hitbox.target),
+            Some(HitTarget::DetailedRow(3))
+        );
+    }
+
+    #[test]
     fn export_without_a_monitor_or_edid_has_an_actionable_error() {
         let mut app = App::new(Vec::new());
         app.export_selected_monitor();
@@ -1285,17 +1344,64 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_apply_shows_a_result_and_ends_progress() {
+        let mut app = App::new(vec![monitor_with_cta_dtd()]);
+        let (tx, rx) = mpsc::channel();
+        app.install_receiver = Some(rx);
+        app.applying_in_progress = true;
+        app.applying_operation = Some(SystemOperation::Install);
+        tx.send((SystemOperation::Install, Err(InstallError::Cancelled)))
+            .unwrap();
+
+        app.poll_install_result();
+
+        assert!(!app.applying_in_progress);
+        assert!(app.install_receiver.is_none());
+        let dialog = app.apply_result_dialog.as_ref().unwrap();
+        assert_eq!(dialog.outcome, state::ApplyOutcome::Cancelled);
+        assert!(app.status.contains("cancelled"));
+    }
+
+    #[test]
     fn apply_result_dialog_clamps_downward_scroll() {
-        let mut dialog = state::ApplyResultDialog {
-            operation: SystemOperation::Install,
-            success: true,
-            output: "line 1\nline 2\nline 3".to_string(),
-            scroll: 0,
-        };
+        let mut dialog = state::ApplyResultDialog::new(
+            SystemOperation::Install,
+            state::ApplyOutcome::Succeeded,
+            "line 1\nline 2\nline 3".to_string(),
+        );
         dialog.scroll_by(10_000);
         assert_eq!(dialog.scroll, 8);
         dialog.scroll_by(-10_000);
         assert_eq!(dialog.scroll, 0);
+    }
+
+    #[test]
+    fn wrapped_dialog_output_can_be_scrolled_to_the_end() {
+        let long = "word ".repeat(500);
+        let mut app = App::new(vec![monitor_with_cta_dtd()]);
+        app.details_dialog = Some(state::DetailsDialog::new(
+            "Long",
+            vec![long.clone(), "last line".to_string()],
+        ));
+        app.apply_result_dialog = Some(state::ApplyResultDialog::new(
+            SystemOperation::Install,
+            state::ApplyOutcome::Failed,
+            format!("{long}\nlast line"),
+        ));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+
+        let details = app.details_dialog.as_mut().unwrap();
+        details.scroll_by(10_000);
+        // Two logical lines, but the first wraps over many rendered rows.
+        assert!(details.scroll > 1, "{}", details.scroll);
+        assert_eq!(Some(details.scroll), details.max_scroll);
+
+        let result = app.apply_result_dialog.as_mut().unwrap();
+        result.scroll_by(10_000);
+        assert!(result.scroll > 8, "{}", result.scroll);
+        assert_eq!(Some(result.scroll), result.max_scroll);
     }
 
     #[test]

@@ -117,14 +117,35 @@ impl ApplyConfirmDialog {
 #[derive(Debug, Clone)]
 pub(super) struct ApplyResultDialog {
     pub(super) operation: SystemOperation,
-    pub(super) success: bool,
+    pub(super) outcome: ApplyOutcome,
     pub(super) output: String,
     pub(super) scroll: usize,
+    /// Rendered (wrapped) scroll limit, known after the first draw.
+    pub(super) max_scroll: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ApplyOutcome {
+    Succeeded,
+    Failed,
+    Cancelled,
 }
 
 impl ApplyResultDialog {
+    pub(super) fn new(operation: SystemOperation, outcome: ApplyOutcome, output: String) -> Self {
+        Self {
+            operation,
+            outcome,
+            output,
+            scroll: 0,
+            max_scroll: None,
+        }
+    }
+
     pub(super) fn scroll_by(&mut self, delta: isize) {
-        let max_scroll = self.output.lines().count().saturating_add(5);
+        let max_scroll = self
+            .max_scroll
+            .unwrap_or_else(|| self.output.lines().count().saturating_add(5));
         if delta < 0 {
             self.scroll = self.scroll.saturating_sub(delta.unsigned_abs());
         } else {
@@ -138,6 +159,8 @@ pub(super) struct DetailsDialog {
     pub(super) title: String,
     pub(super) lines: Vec<String>,
     pub(super) scroll: usize,
+    /// Rendered (wrapped) scroll limit, known after the first draw.
+    pub(super) max_scroll: Option<usize>,
 }
 
 impl DetailsDialog {
@@ -146,6 +169,7 @@ impl DetailsDialog {
             title: title.into(),
             lines,
             scroll: 0,
+            max_scroll: None,
         }
     }
 
@@ -153,10 +177,10 @@ impl DetailsDialog {
         if delta < 0 {
             self.scroll = self.scroll.saturating_sub(delta.unsigned_abs());
         } else {
-            self.scroll = self
-                .scroll
-                .saturating_add(delta as usize)
-                .min(self.lines.len().saturating_sub(1));
+            self.scroll = self.scroll.saturating_add(delta as usize).min(
+                self.max_scroll
+                    .unwrap_or_else(|| self.lines.len().saturating_sub(1)),
+            );
         }
     }
 
