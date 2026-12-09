@@ -16,6 +16,7 @@ mkdir -p "$dist_dir"
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test --locked
+cargo deny check
 cargo package --allow-dirty --no-verify --offline
 cargo build --release --locked --target "$target_triple"
 
