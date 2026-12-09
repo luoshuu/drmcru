@@ -1,6 +1,7 @@
-use super::state::{EditorMode, ModalButton, StandardEditorMode};
-use super::{App, FocusArea, GlobalAction, HitTarget, Hitbox, ResolutionSection, SectionAction};
-use crate::workspace::MoveDirection;
+use super::support::column_to_char_offset;
+use super::{App, HitTarget, Hitbox};
+use crate::app::FocusArea;
+use crate::app::editors::{EditorMode, StandardEditorMode};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 fn is_ctrl_c(key: KeyEvent) -> bool {
@@ -22,14 +23,14 @@ impl App {
             !has_command_modifier(key) && matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
         };
         if !quit {
-            self.quit_armed_during_apply = false;
+            self.state.quit_armed_during_apply = false;
             return false;
         }
-        if self.quit_armed_during_apply {
+        if self.state.quit_armed_during_apply {
             return true;
         }
-        self.quit_armed_during_apply = true;
-        self.status = "System action still running. Press q again to quit without waiting; \
+        self.state.quit_armed_during_apply = true;
+        self.state.status = "System action still running. Press q again to quit without waiting; \
                        the privileged transaction still completes or rolls back."
             .to_string();
         false
@@ -44,58 +45,66 @@ impl App {
         }
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => return true,
-            KeyCode::Tab => self.next_focus(),
-            KeyCode::BackTab => self.previous_focus(),
-            KeyCode::Char('?') | KeyCode::Char('h') | KeyCode::F(1) => self.open_help_dialog(),
-            KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
-            KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
-            KeyCode::Enter => self.activate_focused(),
-            KeyCode::Char('a') => match self.focus {
-                FocusArea::Detailed => self.open_detailed_editor(EditorMode::Add),
-                FocusArea::Standard => self.open_standard_editor(StandardEditorMode::Add),
-                FocusArea::Extension => self.open_extension_add_editor(),
+            KeyCode::Tab => self.state.next_focus(),
+            KeyCode::BackTab => self.state.previous_focus(),
+            KeyCode::Char('?') | KeyCode::Char('h') | KeyCode::F(1) => {
+                self.state.open_help_dialog()
+            }
+            KeyCode::Down | KeyCode::Char('j') => self.state.move_selection(1),
+            KeyCode::Up | KeyCode::Char('k') => self.state.move_selection(-1),
+            KeyCode::Enter => self.state.activate_focused(),
+            KeyCode::Char('a') => match self.state.focus {
+                FocusArea::Detailed => self.state.open_detailed_editor(EditorMode::Add),
+                FocusArea::Standard => self.state.open_standard_editor(StandardEditorMode::Add),
+                FocusArea::Extension => self.state.open_extension_add_editor(),
                 _ => {
-                    self.status =
+                    self.state.status =
                         "Focus an editable timing section before adding a mode.".to_string()
                 }
             },
-            KeyCode::Char('e') => self.export_selected_monitor(),
-            KeyCode::Char('R') => self.open_vrr_editor(),
-            KeyCode::Char('E') => match self.focus {
-                FocusArea::Detailed => self.edit_selected_detailed(),
-                FocusArea::Standard => self.edit_selected_standard(),
-                FocusArea::Extension => self.edit_selected_extension_dtd(),
-                _ => self.status = "Focus an editable timing row before editing it.".to_string(),
+            KeyCode::Char('e') => self.state.export_selected_monitor(),
+            KeyCode::Char('R') => self.state.open_vrr_editor(),
+            KeyCode::Char('E') => match self.state.focus {
+                FocusArea::Detailed => self.state.edit_selected_detailed(),
+                FocusArea::Standard => self.state.edit_selected_standard(),
+                FocusArea::Extension => self.state.edit_selected_extension_dtd(),
+                _ => {
+                    self.state.status =
+                        "Focus an editable timing row before editing it.".to_string()
+                }
             },
-            KeyCode::Char('s') => self.switch_selected_monitor_mode(),
-            KeyCode::Char('v') => self.verify_selected_monitor_mode(),
-            KeyCode::Char('A') => self.apply_selected_monitor(),
-            KeyCode::Char('u') => self.uninstall_selected_monitor(),
-            KeyCode::Char('i') => self.open_selected_details(),
-            KeyCode::Char('c') => match self.focus {
-                FocusArea::Detailed => self.copy_selected_detailed(),
-                FocusArea::Extension => self.copy_selected_extension_dtd(),
+            KeyCode::Char('s') => self.state.switch_selected_monitor_mode(),
+            KeyCode::Char('v') => self.state.verify_selected_monitor_mode(),
+            KeyCode::Char('A') => self.state.apply_selected_monitor(),
+            KeyCode::Char('u') => self.state.uninstall_selected_monitor(),
+            KeyCode::Char('i') => self.state.open_selected_details(),
+            KeyCode::Char('c') => match self.state.focus {
+                FocusArea::Detailed => self.state.copy_selected_detailed(),
+                FocusArea::Extension => self.state.copy_selected_extension_dtd(),
                 FocusArea::Standard => {
-                    self.status =
+                    self.state.status =
                         "Standard timings cannot be copied as full detailed timings.".to_string()
                 }
                 _ => {
-                    self.status =
+                    self.state.status =
                         "Focus a detailed or CTA timing row before copying it.".to_string()
                 }
             },
-            KeyCode::Char('p') => match self.focus {
-                FocusArea::Detailed | FocusArea::Extension => self.paste_detailed_as_new(),
+            KeyCode::Char('p') => match self.state.focus {
+                FocusArea::Detailed | FocusArea::Extension => self.state.paste_detailed_as_new(),
                 _ => {
-                    self.status =
+                    self.state.status =
                         "Focus the detailed or CTA timing pane before pasting a mode.".to_string()
                 }
             },
-            KeyCode::Delete | KeyCode::Char('d') => match self.focus {
-                FocusArea::Detailed => self.delete_selected_detailed(),
-                FocusArea::Standard => self.delete_selected_standard(),
-                FocusArea::Extension => self.delete_selected_extension_dtd(),
-                _ => self.status = "Focus an editable timing row before deleting it.".to_string(),
+            KeyCode::Delete | KeyCode::Char('d') => match self.state.focus {
+                FocusArea::Detailed => self.state.delete_selected_detailed(),
+                FocusArea::Standard => self.state.delete_selected_standard(),
+                FocusArea::Extension => self.state.delete_selected_extension_dtd(),
+                _ => {
+                    self.state.status =
+                        "Focus an editable timing row before deleting it.".to_string()
+                }
             },
             _ => {}
         }
@@ -103,7 +112,7 @@ impl App {
     }
 
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent) {
-        if self.vrr_editor.is_some() {
+        if self.state.vrr_editor.is_some() {
             if let MouseEventKind::Down(MouseButton::Left) = mouse.kind
                 && let Some(hitbox) = self.hit_test(mouse.column, mouse.row)
                 && matches!(
@@ -115,16 +124,16 @@ impl App {
             }
             return;
         }
-        if self.details_dialog.is_some() {
+        if self.state.details_dialog.is_some() {
             match mouse.kind {
                 MouseEventKind::ScrollDown => {
-                    if let Some(dialog) = self.details_dialog.as_mut() {
+                    if let Some(dialog) = self.state.details_dialog.as_mut() {
                         dialog.scroll_by(3);
                     }
                     return;
                 }
                 MouseEventKind::ScrollUp => {
-                    if let Some(dialog) = self.details_dialog.as_mut() {
+                    if let Some(dialog) = self.state.details_dialog.as_mut() {
                         dialog.scroll_by(-3);
                     }
                     return;
@@ -150,24 +159,24 @@ impl App {
                             | HitTarget::StandardRow(_)
                             | HitTarget::ExtensionRow(_)
                     ) {
-                        self.open_selected_details();
+                        self.state.open_selected_details();
                     }
                 }
             }
-            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if self.modal_open() => {
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if self.state.modal_open() => {
                 let delta = if mouse.kind == MouseEventKind::ScrollDown {
                     3
                 } else {
                     -3
                 };
-                if let Some(dialog) = self.apply_confirm_dialog.as_mut() {
+                if let Some(dialog) = self.state.apply_confirm_dialog.as_mut() {
                     dialog.scroll_by(delta);
-                } else if let Some(dialog) = self.apply_result_dialog.as_mut() {
+                } else if let Some(dialog) = self.state.apply_result_dialog.as_mut() {
                     dialog.scroll_by(delta);
                 }
             }
-            MouseEventKind::ScrollDown => self.move_selection(1),
-            MouseEventKind::ScrollUp => self.move_selection(-1),
+            MouseEventKind::ScrollDown => self.state.move_selection(1),
+            MouseEventKind::ScrollUp => self.state.move_selection(-1),
             _ => {}
         }
     }
@@ -175,139 +184,59 @@ impl App {
     fn activate_hit(&mut self, hitbox: Hitbox, mouse_column: u16) {
         match hitbox.target {
             HitTarget::MonitorSelector => {
-                self.focus = FocusArea::Monitor;
-                self.move_monitor(1);
+                self.state.focus = FocusArea::Monitor;
+                self.state.move_monitor(1);
             }
             HitTarget::EstablishedRow(index) => {
-                self.selected_established = Some(index);
-                self.focus = FocusArea::Established;
+                self.state.selected_established = Some(index);
+                self.state.focus = FocusArea::Established;
             }
             HitTarget::DetailedRow(index) => {
-                self.selected_detailed = Some(index);
-                self.focus = FocusArea::Detailed;
+                self.state.selected_detailed = Some(index);
+                self.state.focus = FocusArea::Detailed;
             }
             HitTarget::StandardRow(index) => {
-                self.selected_standard = Some(index);
-                self.focus = FocusArea::Standard;
+                self.state.selected_standard = Some(index);
+                self.state.focus = FocusArea::Standard;
             }
             HitTarget::ExtensionRow(index) => {
-                self.selected_extension = Some(index);
-                self.focus = FocusArea::Extension;
+                self.state.selected_extension = Some(index);
+                self.state.focus = FocusArea::Extension;
             }
             HitTarget::SectionButton(section, action) => {
-                self.activate_section_action(section, action)
+                self.state.activate_section_action(section, action);
             }
-            HitTarget::GlobalButton(action) => self.activate_global_action(action),
+            HitTarget::GlobalButton(action) => self.state.activate_global_action(action),
             HitTarget::ModalField(field) => {
-                if let Some(editor) = self.detailed_editor.as_mut() {
+                let offset = column_to_char_offset(mouse_column, hitbox.rect, 12);
+                if let Some(editor) = self.state.detailed_editor.as_mut() {
+                    editor.set_cursor_from_char_offset(field, offset);
+                } else if let Some(editor) = self.state.standard_editor.as_mut() {
                     editor.active_field = field;
-                    editor.set_cursor_from_column(field, mouse_column, hitbox.rect);
-                } else if let Some(editor) = self.standard_editor.as_mut() {
-                    editor.active_field = field;
-                    editor.set_cursor_from_column(field, mouse_column, hitbox.rect);
+                    editor.set_cursor_from_char_offset(field, offset);
                 }
             }
             HitTarget::ImportPathField => {
-                if let Some(dialog) = self.import_dialog.as_mut() {
-                    dialog
-                        .path
-                        .set_cursor_from_column(mouse_column, hitbox.rect, 7);
+                if let Some(dialog) = self.state.import_dialog.as_mut() {
+                    let offset = column_to_char_offset(mouse_column, hitbox.rect, 7);
+                    dialog.path.set_cursor_from_char_offset(offset);
                 }
             }
             HitTarget::VrrField(index) => {
-                if let Some(editor) = self.vrr_editor.as_mut() {
+                if let Some(editor) = self.state.vrr_editor.as_mut() {
                     editor.active = index;
-                    editor.inputs[index].set_cursor_from_column(mouse_column, hitbox.rect, 13);
+                    let offset = column_to_char_offset(mouse_column, hitbox.rect, 13);
+                    editor.inputs[index].set_cursor_from_char_offset(offset);
                 }
             }
-            HitTarget::ModalButton(button) => self.activate_modal_button(button),
-        }
-    }
-
-    fn activate_section_action(&mut self, section: ResolutionSection, action: SectionAction) {
-        match (section, action) {
-            (ResolutionSection::Detailed, SectionAction::Add) => {
-                self.open_detailed_editor(EditorMode::Add)
-            }
-            (ResolutionSection::Detailed, SectionAction::Edit) => self.edit_selected_detailed(),
-            (ResolutionSection::Detailed, SectionAction::Delete) => self.delete_selected_detailed(),
-            (ResolutionSection::Detailed, SectionAction::DeleteAll) => self.delete_all_detailed(),
-            (ResolutionSection::Detailed, SectionAction::Reset) => {
-                self.reset_workspace();
-            }
-            (ResolutionSection::Detailed, SectionAction::Copy) => self.copy_selected_detailed(),
-            (ResolutionSection::Detailed, SectionAction::MoveUp) => {
-                self.move_selected_detailed(MoveDirection::Up);
-            }
-            (ResolutionSection::Detailed, SectionAction::MoveDown) => {
-                self.move_selected_detailed(MoveDirection::Down);
-            }
-            (ResolutionSection::Standard, SectionAction::Delete) => {
-                self.delete_selected_standard();
-            }
-            (ResolutionSection::Standard, SectionAction::DeleteAll) => {
-                self.delete_all_standard();
-            }
-            (ResolutionSection::Standard, SectionAction::Reset) => {
-                self.reset_workspace();
-            }
-            (ResolutionSection::Standard, SectionAction::Add) => {
-                self.open_standard_editor(StandardEditorMode::Add);
-            }
-            (ResolutionSection::Standard, SectionAction::Edit) => {
-                self.edit_selected_standard();
-            }
-            (ResolutionSection::Standard, SectionAction::Copy) => {
-                self.status =
-                    "Copy currently targets detailed timings; use detailed rows for full timing clones."
-                        .to_string();
-            }
-            (ResolutionSection::Standard, SectionAction::MoveUp | SectionAction::MoveDown) => {
-                self.status =
-                    "Standard timing reordering is not needed; slots stay fixed.".to_string();
-            }
-            (ResolutionSection::Extension, SectionAction::Add) => {
-                self.open_extension_add_editor();
-            }
-            (ResolutionSection::Extension, SectionAction::Edit) => {
-                self.edit_selected_extension_dtd();
-            }
-            (ResolutionSection::Extension, SectionAction::Delete) => {
-                self.delete_selected_extension_dtd();
-            }
-            (ResolutionSection::Extension, SectionAction::DeleteAll) => {
-                self.delete_all_extension_dtds();
-            }
-            (ResolutionSection::Extension, SectionAction::Reset) => {
-                self.reset_workspace();
-            }
-            (ResolutionSection::Extension, SectionAction::Copy) => {
-                self.copy_selected_extension_dtd();
-            }
-            (ResolutionSection::Extension, SectionAction::MoveUp | SectionAction::MoveDown) => {
-                self.status =
-                    "CTA DTD slots are fixed by EDID location; use Detailed rows for global reordering."
-                        .to_string();
-            }
-        }
-    }
-
-    fn activate_global_action(&mut self, action: GlobalAction) {
-        match action {
-            GlobalAction::VrrRange => self.open_vrr_editor(),
-            GlobalAction::Import => self.open_import_dialog(),
-            GlobalAction::Export => self.export_selected_monitor(),
-            GlobalAction::SwitchMode => self.switch_selected_monitor_mode(),
-            GlobalAction::VerifyMode => self.verify_selected_monitor_mode(),
-            GlobalAction::Install => self.apply_selected_monitor(),
-            GlobalAction::Uninstall => self.uninstall_selected_monitor(),
+            HitTarget::ModalButton(button) => self.state.activate_modal_button(button),
         }
     }
 
     pub(super) fn handle_detailed_editor_key(&mut self, key: KeyEvent) {
         if is_ctrl_c(key) {
-            self.detailed_editor = None;
-            self.status = "Detailed resolution edit cancelled.".to_string();
+            self.state.detailed_editor = None;
+            self.state.status = "Detailed resolution edit cancelled.".to_string();
             return;
         }
         if has_command_modifier(key) {
@@ -315,52 +244,52 @@ impl App {
         }
         match key.code {
             KeyCode::Esc => {
-                self.detailed_editor = None;
-                self.status = "Detailed resolution edit cancelled.".to_string();
+                self.state.detailed_editor = None;
+                self.state.status = "Detailed resolution edit cancelled.".to_string();
             }
-            KeyCode::Enter => self.apply_detailed_editor(),
+            KeyCode::Enter => self.state.apply_detailed_editor(),
             KeyCode::Tab | KeyCode::Down => {
-                if let Some(editor) = self.detailed_editor.as_mut() {
+                if let Some(editor) = self.state.detailed_editor.as_mut() {
                     editor.next_field();
                 }
             }
             KeyCode::BackTab | KeyCode::Up => {
-                if let Some(editor) = self.detailed_editor.as_mut() {
+                if let Some(editor) = self.state.detailed_editor.as_mut() {
                     editor.previous_field();
                 }
             }
             KeyCode::Left => {
-                if let Some(editor) = self.detailed_editor.as_mut() {
+                if let Some(editor) = self.state.detailed_editor.as_mut() {
                     editor.move_cursor_left();
                 }
             }
             KeyCode::Right => {
-                if let Some(editor) = self.detailed_editor.as_mut() {
+                if let Some(editor) = self.state.detailed_editor.as_mut() {
                     editor.move_cursor_right();
                 }
             }
             KeyCode::Home => {
-                if let Some(editor) = self.detailed_editor.as_mut() {
+                if let Some(editor) = self.state.detailed_editor.as_mut() {
                     editor.move_cursor_home();
                 }
             }
             KeyCode::End => {
-                if let Some(editor) = self.detailed_editor.as_mut() {
+                if let Some(editor) = self.state.detailed_editor.as_mut() {
                     editor.move_cursor_end();
                 }
             }
             KeyCode::Backspace => {
-                if let Some(editor) = self.detailed_editor.as_mut() {
+                if let Some(editor) = self.state.detailed_editor.as_mut() {
                     editor.backspace();
                 }
             }
             KeyCode::Delete => {
-                if let Some(editor) = self.detailed_editor.as_mut() {
+                if let Some(editor) = self.state.detailed_editor.as_mut() {
                     editor.delete();
                 }
             }
             KeyCode::Char(value) => {
-                if let Some(editor) = self.detailed_editor.as_mut() {
+                if let Some(editor) = self.state.detailed_editor.as_mut() {
                     editor.insert_char(value);
                 }
             }
@@ -370,8 +299,8 @@ impl App {
 
     pub(super) fn handle_standard_editor_key(&mut self, key: KeyEvent) {
         if is_ctrl_c(key) {
-            self.standard_editor = None;
-            self.status = "Standard resolution edit cancelled.".to_string();
+            self.state.standard_editor = None;
+            self.state.status = "Standard resolution edit cancelled.".to_string();
             return;
         }
         if has_command_modifier(key) {
@@ -379,52 +308,52 @@ impl App {
         }
         match key.code {
             KeyCode::Esc => {
-                self.standard_editor = None;
-                self.status = "Standard resolution edit cancelled.".to_string();
+                self.state.standard_editor = None;
+                self.state.status = "Standard resolution edit cancelled.".to_string();
             }
-            KeyCode::Enter => self.apply_standard_editor(),
+            KeyCode::Enter => self.state.apply_standard_editor(),
             KeyCode::Tab | KeyCode::Down => {
-                if let Some(editor) = self.standard_editor.as_mut() {
+                if let Some(editor) = self.state.standard_editor.as_mut() {
                     editor.next_field();
                 }
             }
             KeyCode::BackTab | KeyCode::Up => {
-                if let Some(editor) = self.standard_editor.as_mut() {
+                if let Some(editor) = self.state.standard_editor.as_mut() {
                     editor.previous_field();
                 }
             }
             KeyCode::Left => {
-                if let Some(editor) = self.standard_editor.as_mut() {
+                if let Some(editor) = self.state.standard_editor.as_mut() {
                     editor.move_cursor_left();
                 }
             }
             KeyCode::Right => {
-                if let Some(editor) = self.standard_editor.as_mut() {
+                if let Some(editor) = self.state.standard_editor.as_mut() {
                     editor.move_cursor_right();
                 }
             }
             KeyCode::Home => {
-                if let Some(editor) = self.standard_editor.as_mut() {
+                if let Some(editor) = self.state.standard_editor.as_mut() {
                     editor.move_cursor_home();
                 }
             }
             KeyCode::End => {
-                if let Some(editor) = self.standard_editor.as_mut() {
+                if let Some(editor) = self.state.standard_editor.as_mut() {
                     editor.move_cursor_end();
                 }
             }
             KeyCode::Backspace => {
-                if let Some(editor) = self.standard_editor.as_mut() {
+                if let Some(editor) = self.state.standard_editor.as_mut() {
                     editor.backspace();
                 }
             }
             KeyCode::Delete => {
-                if let Some(editor) = self.standard_editor.as_mut() {
+                if let Some(editor) = self.state.standard_editor.as_mut() {
                     editor.delete();
                 }
             }
             KeyCode::Char(value) => {
-                if let Some(editor) = self.standard_editor.as_mut() {
+                if let Some(editor) = self.state.standard_editor.as_mut() {
                     editor.insert_char(value);
                 }
             }
@@ -434,8 +363,8 @@ impl App {
 
     pub(super) fn handle_import_dialog_key(&mut self, key: KeyEvent) {
         if is_ctrl_c(key) {
-            self.import_dialog = None;
-            self.status = "Import cancelled.".to_string();
+            self.state.import_dialog = None;
+            self.state.status = "Import cancelled.".to_string();
             return;
         }
         if has_command_modifier(key) {
@@ -443,42 +372,42 @@ impl App {
         }
         match key.code {
             KeyCode::Esc => {
-                self.import_dialog = None;
-                self.status = "Import cancelled.".to_string();
+                self.state.import_dialog = None;
+                self.state.status = "Import cancelled.".to_string();
             }
-            KeyCode::Enter => self.apply_import_dialog(),
+            KeyCode::Enter => self.state.apply_import_dialog(),
             KeyCode::Left => {
-                if let Some(dialog) = self.import_dialog.as_mut() {
+                if let Some(dialog) = self.state.import_dialog.as_mut() {
                     dialog.path.move_left();
                 }
             }
             KeyCode::Right => {
-                if let Some(dialog) = self.import_dialog.as_mut() {
+                if let Some(dialog) = self.state.import_dialog.as_mut() {
                     dialog.path.move_right();
                 }
             }
             KeyCode::Home => {
-                if let Some(dialog) = self.import_dialog.as_mut() {
+                if let Some(dialog) = self.state.import_dialog.as_mut() {
                     dialog.path.cursor = 0;
                 }
             }
             KeyCode::End => {
-                if let Some(dialog) = self.import_dialog.as_mut() {
+                if let Some(dialog) = self.state.import_dialog.as_mut() {
                     dialog.path.move_end();
                 }
             }
             KeyCode::Backspace => {
-                if let Some(dialog) = self.import_dialog.as_mut() {
+                if let Some(dialog) = self.state.import_dialog.as_mut() {
                     dialog.path.backspace();
                 }
             }
             KeyCode::Delete => {
-                if let Some(dialog) = self.import_dialog.as_mut() {
+                if let Some(dialog) = self.state.import_dialog.as_mut() {
                     dialog.path.delete();
                 }
             }
             KeyCode::Char(value) => {
-                if let Some(dialog) = self.import_dialog.as_mut() {
+                if let Some(dialog) = self.state.import_dialog.as_mut() {
                     dialog.path.insert(value);
                 }
             }
@@ -488,23 +417,23 @@ impl App {
 
     pub(super) fn handle_export_dialog_key(&mut self, key: KeyEvent) {
         if is_ctrl_c(key) {
-            self.export_dialog = None;
-            self.status = "Export summary closed.".to_string();
+            self.state.export_dialog = None;
+            self.state.status = "Export summary closed.".to_string();
             return;
         }
         if has_command_modifier(key) {
             return;
         }
         if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
-            self.export_dialog = None;
-            self.status = "Export summary closed.".to_string();
+            self.state.export_dialog = None;
+            self.state.status = "Export summary closed.".to_string();
         }
     }
 
     pub(super) fn handle_details_dialog_key(&mut self, key: KeyEvent) {
         if is_ctrl_c(key) {
-            self.details_dialog = None;
-            self.status = "Details closed.".to_string();
+            self.state.details_dialog = None;
+            self.state.status = "Details closed.".to_string();
             return;
         }
         if has_command_modifier(key) {
@@ -512,36 +441,36 @@ impl App {
         }
         match key.code {
             KeyCode::Esc | KeyCode::Enter => {
-                self.details_dialog = None;
-                self.status = "Details closed.".to_string();
+                self.state.details_dialog = None;
+                self.state.status = "Details closed.".to_string();
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                if let Some(dialog) = self.details_dialog.as_mut() {
+                if let Some(dialog) = self.state.details_dialog.as_mut() {
                     dialog.scroll_by(1);
                 }
             }
             KeyCode::Up | KeyCode::Char('k') => {
-                if let Some(dialog) = self.details_dialog.as_mut() {
+                if let Some(dialog) = self.state.details_dialog.as_mut() {
                     dialog.scroll_by(-1);
                 }
             }
             KeyCode::PageDown => {
-                if let Some(dialog) = self.details_dialog.as_mut() {
+                if let Some(dialog) = self.state.details_dialog.as_mut() {
                     dialog.scroll_page(1);
                 }
             }
             KeyCode::PageUp => {
-                if let Some(dialog) = self.details_dialog.as_mut() {
+                if let Some(dialog) = self.state.details_dialog.as_mut() {
                     dialog.scroll_page(-1);
                 }
             }
             KeyCode::Home => {
-                if let Some(dialog) = self.details_dialog.as_mut() {
+                if let Some(dialog) = self.state.details_dialog.as_mut() {
                     dialog.scroll_to_top();
                 }
             }
             KeyCode::End => {
-                if let Some(dialog) = self.details_dialog.as_mut() {
+                if let Some(dialog) = self.state.details_dialog.as_mut() {
                     dialog.scroll_to_bottom();
                 }
             }
@@ -551,8 +480,8 @@ impl App {
 
     pub(super) fn handle_export_confirm_key(&mut self, key: KeyEvent) {
         if is_ctrl_c(key) {
-            self.export_confirm_dialog = None;
-            self.status = "Export cancelled after validation warnings.".to_string();
+            self.state.export_confirm_dialog = None;
+            self.state.status = "Export cancelled after validation warnings.".to_string();
             return;
         }
         if has_command_modifier(key) {
@@ -560,12 +489,12 @@ impl App {
         }
         match key.code {
             KeyCode::Enter => {
-                self.export_confirm_dialog = None;
-                self.export_selected_monitor_unchecked();
+                self.state.export_confirm_dialog = None;
+                self.state.export_selected_monitor_unchecked();
             }
             KeyCode::Esc => {
-                self.export_confirm_dialog = None;
-                self.status = "Export cancelled after validation warnings.".to_string();
+                self.state.export_confirm_dialog = None;
+                self.state.status = "Export cancelled after validation warnings.".to_string();
             }
             _ => {}
         }
@@ -573,32 +502,32 @@ impl App {
 
     pub(super) fn handle_apply_confirm_key(&mut self, key: KeyEvent) {
         if is_ctrl_c(key) {
-            self.cancel_apply();
+            self.state.cancel_apply();
             return;
         }
         if has_command_modifier(key) {
             return;
         }
         match key.code {
-            KeyCode::Enter => self.confirm_apply(),
-            KeyCode::Esc => self.cancel_apply(),
+            KeyCode::Enter => self.state.confirm_apply(),
+            KeyCode::Esc => self.state.cancel_apply(),
             KeyCode::Down | KeyCode::Char('j') => {
-                if let Some(dialog) = self.apply_confirm_dialog.as_mut() {
+                if let Some(dialog) = self.state.apply_confirm_dialog.as_mut() {
                     dialog.scroll_by(1);
                 }
             }
             KeyCode::Up | KeyCode::Char('k') => {
-                if let Some(dialog) = self.apply_confirm_dialog.as_mut() {
+                if let Some(dialog) = self.state.apply_confirm_dialog.as_mut() {
                     dialog.scroll_by(-1);
                 }
             }
             KeyCode::PageDown => {
-                if let Some(dialog) = self.apply_confirm_dialog.as_mut() {
+                if let Some(dialog) = self.state.apply_confirm_dialog.as_mut() {
                     dialog.scroll_by(8);
                 }
             }
             KeyCode::PageUp => {
-                if let Some(dialog) = self.apply_confirm_dialog.as_mut() {
+                if let Some(dialog) = self.state.apply_confirm_dialog.as_mut() {
                     dialog.scroll_by(-8);
                 }
             }
@@ -608,31 +537,31 @@ impl App {
 
     pub(super) fn handle_apply_result_key(&mut self, key: KeyEvent) {
         if is_ctrl_c(key) {
-            self.dismiss_apply_result();
+            self.state.dismiss_apply_result();
             return;
         }
         if has_command_modifier(key) {
             return;
         }
         match key.code {
-            KeyCode::Esc | KeyCode::Enter => self.dismiss_apply_result(),
+            KeyCode::Esc | KeyCode::Enter => self.state.dismiss_apply_result(),
             KeyCode::Down | KeyCode::Char('j') => {
-                if let Some(dialog) = self.apply_result_dialog.as_mut() {
+                if let Some(dialog) = self.state.apply_result_dialog.as_mut() {
                     dialog.scroll_by(1);
                 }
             }
             KeyCode::Up | KeyCode::Char('k') => {
-                if let Some(dialog) = self.apply_result_dialog.as_mut() {
+                if let Some(dialog) = self.state.apply_result_dialog.as_mut() {
                     dialog.scroll_by(-1);
                 }
             }
             KeyCode::PageDown => {
-                if let Some(dialog) = self.apply_result_dialog.as_mut() {
+                if let Some(dialog) = self.state.apply_result_dialog.as_mut() {
                     dialog.scroll_by(8);
                 }
             }
             KeyCode::PageUp => {
-                if let Some(dialog) = self.apply_result_dialog.as_mut() {
+                if let Some(dialog) = self.state.apply_result_dialog.as_mut() {
                     dialog.scroll_by(-8);
                 }
             }
@@ -640,92 +569,9 @@ impl App {
         }
     }
 
-    fn activate_modal_button(&mut self, button: ModalButton) {
-        if self.vrr_editor.is_some() {
-            match button {
-                ModalButton::Ok => self.apply_vrr_editor(),
-                ModalButton::Cancel => self.vrr_editor = None,
-            }
-            return;
-        }
-        if self.import_dialog.is_some() {
-            match button {
-                ModalButton::Ok => self.apply_import_dialog(),
-                ModalButton::Cancel => {
-                    self.import_dialog = None;
-                    self.status = "Import cancelled.".to_string();
-                }
-            }
-            return;
-        }
-
-        if self.standard_editor.is_some() {
-            match button {
-                ModalButton::Ok => self.apply_standard_editor(),
-                ModalButton::Cancel => {
-                    self.standard_editor = None;
-                    self.status = "Standard resolution edit cancelled.".to_string();
-                }
-            }
-            return;
-        }
-
-        if self.export_confirm_dialog.is_some() {
-            match button {
-                ModalButton::Ok => {
-                    self.export_confirm_dialog = None;
-                    self.export_selected_monitor_unchecked();
-                }
-                ModalButton::Cancel => {
-                    self.export_confirm_dialog = None;
-                    self.status = "Export cancelled after validation warnings.".to_string();
-                }
-            }
-            return;
-        }
-
-        if self.export_dialog.is_some() {
-            let _ = button;
-            self.export_dialog = None;
-            self.status = "Export summary closed.".to_string();
-            return;
-        }
-
-        if self.details_dialog.is_some() {
-            let _ = button;
-            self.details_dialog = None;
-            self.status = "Details closed.".to_string();
-            return;
-        }
-
-        if self.apply_confirm_dialog.is_some() {
-            match button {
-                ModalButton::Ok => self.confirm_apply(),
-                ModalButton::Cancel => self.cancel_apply(),
-            }
-            return;
-        }
-
-        if self.apply_result_dialog.is_some() {
-            let _ = button;
-            self.dismiss_apply_result();
-            return;
-        }
-
-        match button {
-            ModalButton::Ok => self.apply_detailed_editor(),
-            ModalButton::Cancel => {
-                self.detailed_editor = None;
-                self.status = "Detailed resolution edit cancelled.".to_string();
-            }
-        }
-    }
-}
-
-impl App {
     pub(super) fn handle_vrr_editor_key(&mut self, key: KeyEvent) {
         if is_ctrl_c(key) {
-            self.vrr_editor = None;
+            self.state.vrr_editor = None;
             return;
         }
         if has_command_modifier(key) {
@@ -733,11 +579,11 @@ impl App {
         }
         match key.code {
             KeyCode::Esc => {
-                self.vrr_editor = None;
+                self.state.vrr_editor = None;
             }
-            KeyCode::Enter => self.apply_vrr_editor(),
+            KeyCode::Enter => self.state.apply_vrr_editor(),
             _ => {
-                let Some(editor) = self.vrr_editor.as_mut() else {
+                let Some(editor) = self.state.vrr_editor.as_mut() else {
                     return;
                 };
                 match key.code {

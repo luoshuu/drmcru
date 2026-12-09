@@ -1,10 +1,11 @@
-use super::state::{
+use super::editors::{
     ApplyConfirmDialog, ApplyOutcome, ApplyResultDialog, DetailedResolutionEditor, DetailsDialog,
     EditorMode, ExportConfirmDialog, ExportDialog, ImportDialog, StandardEditorMode,
-    StandardResolutionEditor, SystemOperation,
+    StandardResolutionEditor, SystemOperation, VrrRangeEditor,
 };
 use super::{
-    App, ExtensionRow, FocusArea, ModeKey, ModeProvenance, PendingSystemAction, SystemExecution,
+    AppState, ExtensionRow, FocusArea, ModeKey, ModeProvenance, PendingSystemAction,
+    SystemExecution,
 };
 use crate::edid::DtdLocation;
 use crate::export::{custom_edid_file_name, export_workspace_edid};
@@ -23,8 +24,8 @@ struct SwitchModeCandidate {
     source: &'static str,
 }
 
-impl App {
-    pub(super) fn open_vrr_editor(&mut self) {
+impl AppState {
+    pub(crate) fn open_vrr_editor(&mut self) {
         if self.modal_open() {
             self.status = "Close the current dialog before editing the VRR range.".to_string();
             return;
@@ -35,7 +36,7 @@ impl App {
             .and_then(|edid| crate::edid::vrr_range(&edid.raw).map_err(|error| error.to_string()));
         match result {
             Ok(range) => {
-                self.vrr_editor = Some(super::state::VrrRangeEditor::new(range));
+                self.vrr_editor = Some(VrrRangeEditor::new(range));
                 self.status =
                     "Edit the advertised VRR range, then Export or Install/Update and reboot."
                         .to_string();
@@ -44,7 +45,7 @@ impl App {
         }
     }
 
-    pub(super) fn apply_vrr_editor(&mut self) {
+    pub(crate) fn apply_vrr_editor(&mut self) {
         let Some(editor) = self.vrr_editor.as_ref() else {
             return;
         };
@@ -79,7 +80,7 @@ impl App {
             }
         }
     }
-    pub(super) fn open_detailed_editor(&mut self, mode: EditorMode) {
+    pub(crate) fn open_detailed_editor(&mut self, mode: EditorMode) {
         self.import_dialog = None;
         self.details_dialog = None;
         self.standard_editor = None;
@@ -109,7 +110,7 @@ impl App {
             .to_string();
     }
 
-    pub(super) fn open_standard_editor(&mut self, mode: StandardEditorMode) {
+    pub(crate) fn open_standard_editor(&mut self, mode: StandardEditorMode) {
         self.import_dialog = None;
         self.details_dialog = None;
         self.detailed_editor = None;
@@ -145,7 +146,7 @@ impl App {
                 .to_string();
     }
 
-    pub(super) fn open_import_dialog(&mut self) {
+    pub(crate) fn open_import_dialog(&mut self) {
         self.detailed_editor = None;
         self.standard_editor = None;
         self.details_dialog = None;
@@ -156,7 +157,7 @@ impl App {
             .to_string();
     }
 
-    pub(super) fn open_help_dialog(&mut self) {
+    pub(crate) fn open_help_dialog(&mut self) {
         self.detailed_editor = None;
         self.standard_editor = None;
         self.import_dialog = None;
@@ -168,7 +169,7 @@ impl App {
         self.status = "Help opened. Scroll with Up/Down, PageUp/PageDown, Home/End.".to_string();
     }
 
-    pub(super) fn open_selected_details(&mut self) {
+    pub(crate) fn open_selected_details(&mut self) {
         let dialog = match self.focus {
             FocusArea::Monitor => self.monitor_details(),
             FocusArea::Established => self.established_details(),
@@ -420,7 +421,7 @@ impl App {
         }
     }
 
-    pub(super) fn edit_selected_detailed(&mut self) {
+    pub(crate) fn edit_selected_detailed(&mut self) {
         let rows = self.working_dtds();
         let Some(index) = self.selected_detailed else {
             self.status = "Select a detailed timing before Edit.".to_string();
@@ -436,7 +437,7 @@ impl App {
         });
     }
 
-    pub(super) fn copy_selected_detailed(&mut self) {
+    pub(crate) fn copy_selected_detailed(&mut self) {
         let rows = self.working_dtds();
         let Some(index) = self.selected_detailed else {
             self.status = "Select a detailed timing before Copy.".to_string();
@@ -455,7 +456,7 @@ impl App {
         );
     }
 
-    pub(super) fn paste_detailed_as_new(&mut self) {
+    pub(crate) fn paste_detailed_as_new(&mut self) {
         let Some(timing) = self.detailed_clipboard.clone() else {
             self.status = "No copied detailed timing. Select one and press c first.".to_string();
             return;
@@ -474,7 +475,7 @@ impl App {
         }
     }
 
-    pub(super) fn activate_extension_default(&mut self) {
+    pub(crate) fn activate_extension_default(&mut self) {
         match self.selected_extension_row() {
             Some(ExtensionRow::Video { descriptor, .. }) => {
                 self.status = format!(
@@ -495,7 +496,7 @@ impl App {
         }
     }
 
-    pub(super) fn open_extension_add_editor(&mut self) {
+    pub(crate) fn open_extension_add_editor(&mut self) {
         let Some((extension_index, slot)) = self.selected_or_first_free_cta_slot() else {
             self.status = "No free CTA extension DTD slot is available.".to_string();
             return;
@@ -506,7 +507,7 @@ impl App {
             format!("Adding detailed timing to CTA-861 extension {extension_index} slot {slot}.");
     }
 
-    pub(super) fn edit_selected_extension_dtd(&mut self) {
+    pub(crate) fn edit_selected_extension_dtd(&mut self) {
         let Some(index) = self.selected_extension else {
             self.status = "Select a CTA DTD slot before Edit.".to_string();
             return;
@@ -529,7 +530,7 @@ impl App {
         });
     }
 
-    pub(super) fn copy_selected_extension_dtd(&mut self) {
+    pub(crate) fn copy_selected_extension_dtd(&mut self) {
         match self.selected_extension_row() {
             Some(ExtensionRow::Dtd(row)) => {
                 let Some(timing) = row.timing else {
@@ -561,7 +562,7 @@ impl App {
         }
     }
 
-    pub(super) fn delete_selected_detailed(&mut self) {
+    pub(crate) fn delete_selected_detailed(&mut self) {
         let rows = self.working_dtds();
         let Some(index) = self.selected_detailed else {
             self.status = "Select a detailed timing before Delete.".to_string();
@@ -588,7 +589,7 @@ impl App {
         }
     }
 
-    pub(super) fn delete_selected_extension_dtd(&mut self) {
+    pub(crate) fn delete_selected_extension_dtd(&mut self) {
         let Some(index) = self.selected_extension else {
             self.status = "Select a CTA DTD slot before Delete.".to_string();
             return;
@@ -622,7 +623,7 @@ impl App {
         }
     }
 
-    pub(super) fn delete_all_detailed(&mut self) {
+    pub(crate) fn delete_all_detailed(&mut self) {
         let locations = self
             .working_dtds()
             .into_iter()
@@ -641,7 +642,7 @@ impl App {
         self.status = "Deleted all detailed timings from the working EDID.".to_string();
     }
 
-    pub(super) fn delete_all_extension_dtds(&mut self) {
+    pub(crate) fn delete_all_extension_dtds(&mut self) {
         let locations = self
             .working_cta_dtd_slots()
             .into_iter()
@@ -668,7 +669,7 @@ impl App {
         self.status = format!("Deleted {deleted} CTA detailed timing(s) from the working EDID.");
     }
 
-    pub(super) fn delete_selected_standard(&mut self) {
+    pub(crate) fn delete_selected_standard(&mut self) {
         let rows = self.working_standard_timings();
         let Some(index) = self.selected_standard else {
             self.status = "Select a standard timing before Delete.".to_string();
@@ -695,7 +696,7 @@ impl App {
         }
     }
 
-    pub(super) fn edit_selected_standard(&mut self) {
+    pub(crate) fn edit_selected_standard(&mut self) {
         let rows = self.working_standard_timings();
         let Some(index) = self.selected_standard else {
             self.status = "Select a standard timing before Edit.".to_string();
@@ -711,7 +712,7 @@ impl App {
         });
     }
 
-    pub(super) fn delete_all_standard(&mut self) {
+    pub(crate) fn delete_all_standard(&mut self) {
         let slots = self
             .working_standard_timings()
             .into_iter()
@@ -730,7 +731,7 @@ impl App {
         self.status = "Deleted all standard timings from the working EDID.".to_string();
     }
 
-    pub(super) fn move_selected_detailed(&mut self, direction: MoveDirection) {
+    pub(crate) fn move_selected_detailed(&mut self, direction: MoveDirection) {
         let Some(index) = self.selected_detailed else {
             self.status = "Select a detailed timing before moving it.".to_string();
             return;
@@ -751,7 +752,7 @@ impl App {
         }
     }
 
-    pub(super) fn reset_workspace(&mut self) {
+    pub(crate) fn reset_workspace(&mut self) {
         let Some(workspace) = self.selected_workspace_mut() else {
             self.status = "Cannot reset: selected monitor has no editable workspace.".to_string();
             return;
@@ -775,7 +776,7 @@ impl App {
         }
     }
 
-    pub(super) fn apply_detailed_editor(&mut self) {
+    pub(crate) fn apply_detailed_editor(&mut self) {
         let Some(editor) = &self.detailed_editor else {
             return;
         };
@@ -864,7 +865,7 @@ impl App {
         }
     }
 
-    pub(super) fn apply_standard_editor(&mut self) {
+    pub(crate) fn apply_standard_editor(&mut self) {
         let Some(editor) = &self.standard_editor else {
             return;
         };
@@ -920,7 +921,7 @@ impl App {
         }
     }
 
-    pub(super) fn apply_import_dialog(&mut self) {
+    pub(crate) fn apply_import_dialog(&mut self) {
         let Some(dialog) = &self.import_dialog else {
             return;
         };
@@ -928,6 +929,10 @@ impl App {
             dialog.path.buffer.trim(),
             std::env::var_os("HOME").as_deref().map(Path::new),
         );
+        self.import_edid_from_path(&path);
+    }
+
+    pub(crate) fn import_edid_from_path(&mut self, path: &Path) {
         if path.as_os_str().is_empty() {
             self.status = "Import path is empty.".to_string();
             return;
@@ -939,7 +944,7 @@ impl App {
             return;
         }
 
-        let raw = match read_import_file(&path) {
+        let raw = match read_import_file(path) {
             Ok(raw) => raw,
             Err(error) => {
                 self.status = format!("Import failed: could not read {}: {error}", path.display());
@@ -949,10 +954,10 @@ impl App {
 
         let result = if let Some(workspace) = self.selected_workspace_mut() {
             workspace
-                .import_working_raw(raw, &path)
+                .import_working_raw(raw, path)
                 .map_err(|error| error.to_string())
         } else {
-            EdidWorkspace::imported(raw, &path)
+            EdidWorkspace::imported(raw, path)
                 .map_err(|error| error.to_string())
                 .and_then(|workspace| {
                     let slot = self
@@ -984,7 +989,31 @@ impl App {
         }
     }
 
-    pub(super) fn export_selected_monitor(&mut self) {
+    #[cfg(feature = "gui")]
+    pub(crate) fn preflight_export_connector(&mut self) -> Option<String> {
+        let Some(monitor) = self.selected_monitor() else {
+            self.status = "No monitor selected.".to_string();
+            return None;
+        };
+        let connector = monitor.connector.clone();
+        let Some(workspace) = self.selected_workspace() else {
+            self.status = "Selected monitor has no readable EDID to export.".to_string();
+            return None;
+        };
+        if !workspace.has_changes() {
+            self.status =
+                "No workspace changes are pending. Add, edit, delete, or import a timing first."
+                    .to_string();
+            return None;
+        }
+        Some(connector)
+    }
+
+    pub(crate) fn export_selected_monitor(&mut self) {
+        self.export_selected_monitor_to_dir(None);
+    }
+
+    pub(crate) fn export_selected_monitor_to_dir(&mut self, output_dir: Option<PathBuf>) {
         if self.selected_monitor().is_none() {
             self.status = "No monitor selected.".to_string();
             return;
@@ -1012,6 +1041,7 @@ impl App {
             self.import_dialog = None;
             self.export_confirm_dialog = None;
             self.export_dialog = None;
+            self.pending_export_dir = None;
             self.details_dialog = Some(DetailsDialog::new(
                 "Export Blocked",
                 std::iter::once(
@@ -1024,6 +1054,8 @@ impl App {
             self.status = "Export blocked by EDID validation errors.".to_string();
             return;
         }
+
+        self.pending_export_dir = output_dir;
 
         if !issues.is_empty() {
             self.detailed_editor = None;
@@ -1039,14 +1071,20 @@ impl App {
         self.export_selected_monitor_unchecked();
     }
 
-    pub(super) fn export_selected_monitor_unchecked(&mut self) {
-        let Some(monitor) = self.selected_monitor() else {
-            self.status = "No monitor selected.".to_string();
-            return;
+    pub(crate) fn export_selected_monitor_unchecked(&mut self) {
+        let output_dir = match self.pending_export_dir.take() {
+            Some(dir) => dir,
+            None => match std::env::current_dir() {
+                Ok(dir) => dir,
+                Err(_) => {
+                    self.status = "Could not determine current output directory.".to_string();
+                    return;
+                }
+            },
         };
 
-        let Ok(output_dir) = std::env::current_dir() else {
-            self.status = "Could not determine current output directory.".to_string();
+        let Some(monitor) = self.selected_monitor() else {
+            self.status = "No monitor selected.".to_string();
             return;
         };
 
@@ -1300,7 +1338,7 @@ impl App {
         }
     }
 
-    pub(super) fn switch_selected_monitor_mode(&mut self) {
+    pub(crate) fn switch_selected_monitor_mode(&mut self) {
         let Some(monitor) = self.selected_monitor() else {
             self.status = "No monitor selected.".to_string();
             return;
@@ -1368,7 +1406,7 @@ impl App {
         }
     }
 
-    pub(super) fn verify_selected_monitor_mode(&mut self) {
+    pub(crate) fn verify_selected_monitor_mode(&mut self) {
         let Some(monitor) = self.selected_monitor() else {
             self.status = "No monitor selected.".to_string();
             return;
@@ -1478,7 +1516,7 @@ impl App {
         self.status = "Mode verification summary opened.".to_string();
     }
 
-    pub(super) fn apply_selected_monitor(&mut self) {
+    pub(crate) fn apply_selected_monitor(&mut self) {
         let Some(monitor) = self.selected_monitor() else {
             self.status = "No monitor selected.".to_string();
             return;
@@ -1608,7 +1646,7 @@ impl App {
         .to_string();
     }
 
-    pub(super) fn uninstall_selected_monitor(&mut self) {
+    pub(crate) fn uninstall_selected_monitor(&mut self) {
         let Some(monitor) = self.selected_monitor() else {
             self.status = "No monitor selected.".to_string();
             return;
@@ -1675,7 +1713,7 @@ impl App {
             "Review EDID uninstall changes. Enter to uninstall, Esc to cancel.".to_string();
     }
 
-    pub(super) fn confirm_apply(&mut self) {
+    pub(crate) fn confirm_apply(&mut self) {
         let Some(action) = self.pending_system_action.take() else {
             self.status = "No pending system action.".to_string();
             return;
@@ -1738,7 +1776,7 @@ impl App {
         });
     }
 
-    pub(super) fn poll_install_result(&mut self) {
+    pub(crate) fn poll_install_result(&mut self) {
         let Some(rx) = self.install_receiver.as_ref() else {
             return;
         };
@@ -1820,12 +1858,12 @@ impl App {
         }
     }
 
-    pub(super) fn dismiss_apply_result(&mut self) {
+    pub(crate) fn dismiss_apply_result(&mut self) {
         self.apply_result_dialog = None;
         self.status = "System action dialog closed.".to_string();
     }
 
-    pub(super) fn cancel_apply(&mut self) {
+    pub(crate) fn cancel_apply(&mut self) {
         self.apply_confirm_dialog = None;
         self.pending_system_action = None;
         self.status = "System action cancelled.".to_string();
@@ -2183,7 +2221,7 @@ fn append_config_inspection_lines(lines: &mut Vec<String>, report: &MonitorRuleI
     }
 }
 
-pub(super) fn normalize_import_path(value: &str, home: Option<&Path>) -> PathBuf {
+pub(crate) fn normalize_import_path(value: &str, home: Option<&Path>) -> PathBuf {
     let value = value.trim();
     let value = if value.len() >= 2
         && ((value.starts_with('"') && value.ends_with('"'))
@@ -2226,7 +2264,7 @@ const MAX_IMPORT_LEN: u64 = 256 * 128;
 
 /// Read an import candidate without blocking on FIFOs or devices and without
 /// loading arbitrarily large files into memory.
-pub(super) fn read_import_file(path: &Path) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_import_file(path: &Path) -> std::io::Result<Vec<u8>> {
     use std::io::{Error, ErrorKind, Read};
     let metadata = fs::metadata(path)?;
     if !metadata.is_file() {
