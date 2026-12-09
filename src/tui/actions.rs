@@ -1547,7 +1547,8 @@ impl App {
             kernel_parameter: format!("drm.edid_firmware={connector}:edid/{edid_file_name}"),
             edid_file_name,
         };
-        let preview = InstallPreview::from_plan(&plan);
+        let support = install::inspect_system_support();
+        let preview = InstallPreview::from_plan(&plan, support.backend);
         let mut summary_lines = preview.summary_lines();
         if let Some(status) = override_status {
             summary_lines.insert(0, format!("Current:    {}", status.short_label()));
@@ -1561,7 +1562,6 @@ impl App {
                 .into_iter()
                 .map(|issue| format!("Validation: {issue}")),
         );
-        let support = install::inspect_system_support();
         if !support.is_supported() {
             self.detailed_editor = None;
             self.standard_editor = None;
@@ -1629,7 +1629,8 @@ impl App {
             kernel_parameter: format!("drm.edid_firmware={connector}:edid/{edid_file_name}"),
             edid_file_name,
         };
-        let preview = UninstallPreview::from_plan(&plan);
+        let support = install::inspect_system_support();
+        let preview = UninstallPreview::from_plan(&plan, support.backend);
         let mut summary_lines = preview.summary_lines();
         if let Some(status) = override_status {
             summary_lines.insert(0, format!("Current:    {}", status.short_label()));
@@ -1637,7 +1638,6 @@ impl App {
                 summary_lines.push(format!("Warning:    {warning}"));
             }
         }
-        let support = install::inspect_system_support();
         if !support.is_supported() {
             self.detailed_editor = None;
             self.standard_editor = None;
@@ -1909,7 +1909,7 @@ fn help_lines() -> Vec<String> {
         "1. Select a monitor in the top pane.",
         "2. Add, edit, copy, paste, delete, or reorder detailed timings in the working EDID.",
         "3. Export writes a patched EDID and instruction file without touching system config.",
-        "4. Install/Update writes the EDID override for the next boot on supported Limine systems.",
+        "4. Install/Update writes the EDID override for the next boot with Limine or Omarchy's systemd-boot.",
         "5. Reboot, then Verify or run doctor to confirm the override is active and matching.",
         "6. Switch selects a mode only after DRM/Hyprland already exposes it.",
         "7. Persist the generated monitor=... rule manually in Hyprland config.",
@@ -1997,15 +1997,20 @@ fn append_override_status_lines(
         lines.push("Bootloader config:  deferred (permission denied)".to_string());
     } else {
         lines.push(format!(
-            "Bootloader config:  {} ({}/{} cmdline entries)",
+            "Bootloader config:  {} ({}/{} {})",
             yes_no(status.bootloader_references_kernel_parameter),
             status.bootloader_cmdline_entries_with_kernel_parameter,
-            status.bootloader_cmdline_entries
+            status.bootloader_cmdline_entries,
+            status.boot_entries_label()
         ));
     }
     lines.push(format!(
-        "Limine entry-tool:  {}",
-        yes_no(status.limine_entry_tool_references_kernel_parameter)
+        "{:<20}{}",
+        match status.backend {
+            install::BootBackend::Limine => "Limine entry-tool:",
+            _ => "cmdline.d drop-in:",
+        },
+        yes_no(status.persistent_config_references_kernel_parameter())
     ));
     lines.push(format!(
         "Active kernel arg:  {}",

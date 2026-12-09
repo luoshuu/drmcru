@@ -2,25 +2,11 @@
 set -Eeuo pipefail
 shopt -s nullglob
 shopt -s inherit_errexit
-die() { echo "[ERR] $*" >&2; exit 1; }
 declare -a BACKUP_ORIGINALS=() BACKUP_PATHS=() NEW_PATHS=() NEW_DIRS=()
 declare -a KERNEL_NAMES=() KERNEL_VERSIONS=() KEYS=() IMAGES=() IMAGE_KEYS=() IMAGE_NAMES=() DESTINATIONS=()
 declare -A KEY_SEEN=() ORIGINAL_CMDLINES=() EXPECTED_CMDLINES=()
 TX=""; MUTATED=0; SNAPSHOT_READY=0; COMMITTED=0; PACKAGE_LOCK_OWNED=0
 BACKUP_SUFFIX=".drmcru.$(date +%Y%m%d-%H%M%S-%N)-$$.bak"
-
-backup_file() {
-    local file="$1" previous
-    [ ! -L "$file" ] || die "Configuration or firmware is a symlink: $file"
-    for previous in "${BACKUP_ORIGINALS[@]}" "${NEW_PATHS[@]}"; do [ "$previous" != "$file" ] || return 0; done
-    if [ -e "$file" ]; then
-        [ -f "$file" ] && [ ! -L "$file" ] || die "Not a regular configuration file: $file"
-        cp -a -- "$file" "$file$BACKUP_SUFFIX"
-        BACKUP_ORIGINALS+=("$file"); BACKUP_PATHS+=("$file$BACKUP_SUFFIX")
-    else
-        NEW_PATHS+=("$file")
-    fi
-}
 
 restore_boot() {
     local path relative original failed=0
@@ -117,28 +103,6 @@ old_removals() {
     ' "$TX/old-owned.conf"
 }
 
-check_mapping() {
-    local mapping="$1" name file path other
-    name="${mapping%%:*}"; file="${mapping#*:}"
-    if [ "$mapping" = "$file" ]; then name=""; fi
-    [[ "$file" =~ ^[A-Za-z0-9_./-]+$ ]] && [[ "$file" != /* && "/$file/" != *"/../"* && "/$file/" != *"/./"* ]] || die "Unsafe firmware mapping: $mapping"
-    if [ -n "$name" ]; then
-        [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || die "Unsafe connector name: $name"
-        local matches=0
-        for path in "$DRM_ROOT"/card*-*/status; do
-            other="${path%/status}"; other="${other##*/}"; other="${other#*-}"
-            if [[ "$other" == "$name"* ]]; then
-                [ "$other" = "$name" ] || die "Connector mapping $name also matches $other in Linux"
-                matches=$((matches + 1))
-            fi
-        done
-        [ "$matches" -le 1 ] || die "Connector $name exists on multiple DRM devices"
-        if [ "$OPERATION" = add ] && [ "$name" = "$CONNECTOR" ]; then
-            [ "$matches" -eq 1 ] || die "Connector $name is no longer available"
-        fi
-    fi
-}
-
 check_image() {
     local image="$1" key="$2" extract="$TX/extract" mappings mapping file actual resolved embedded
     [ -s "$image" ] || die "Image was not produced for $key"
@@ -208,6 +172,12 @@ done
 for tool in "$MKINITCPIO_BIN" "$LSINITCPIO_BIN" "$ENTRY_TOOL_BIN" "$OBJCOPY_BIN"; do
     [ -x "$tool" ] || die "Verified installation tool is missing: $tool"
 done
+if [ -x "$OMARCHY_BOOT_BACKEND_BIN" ]; then
+    # After Omarchy switches to systemd-boot, the Limine files stay behind but
+    # no longer reach the next boot.
+    managed="$("$OMARCHY_BOOT_BACKEND_BIN" --managed)" || die "Could not ask Omarchy which boot loader it manages"
+    [[ $'\n'"$managed"$'\n' != *$'\n'systemd-boot$'\n'* ]] || die "Omarchy manages systemd-boot boot images here; Limine settings would not reach the next boot"
+fi
 [ -d "$BOOT_ROOT" ] && [ ! -L "$BOOT_ROOT" ] || die "Boot root must be a regular directory"
 [ -f "$MKINIT" ] && [ ! -L "$MKINIT" ] || die "/etc/mkinitcpio.conf not found or not a regular file"
 [ -f "$LIMINE" ] && [ ! -L "$LIMINE" ] || die "/boot/limine.conf not found or not a regular file"

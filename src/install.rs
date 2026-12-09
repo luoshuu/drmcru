@@ -7,7 +7,56 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 const MKINITCPIO_DROPIN: &str = "/etc/mkinitcpio.conf.d/20-drmcru.conf";
+const LIMINE_CONF: &str = "/boot/limine.conf";
+const LIMINE_DROPIN: &str = "/etc/limine-entry-tool.d/drmcru-edid.conf";
+const CMDLINE_DROPIN: &str = "/etc/cmdline.d/drmcru-edid.conf";
+const OMARCHY_BOOT_STORE: &str = "/var/lib/omarchy/boot";
+const OMARCHY_BOOT_BACKEND: &str = "/usr/bin/omarchy-boot-backend";
 const MAX_EDID_BYTES: u64 = 256 * 128;
+
+/// The boot loader whose boot images carry the EDID override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootBackend {
+    /// Limine, with images built by limine-entry-tool and limine-mkinitcpio.
+    Limine,
+    /// systemd-boot, with Omarchy's boot store building the images.
+    OmarchySystemdBoot,
+    /// Omarchy is part way through switching boot loaders and keeps both.
+    OmarchySwitching,
+}
+
+impl BootBackend {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Limine => "Limine",
+            Self::OmarchySystemdBoot => "systemd-boot (Omarchy)",
+            Self::OmarchySwitching => "Limine and systemd-boot (Omarchy switch in progress)",
+        }
+    }
+}
+
+/// Ask Omarchy which boot loaders it keeps boot images for. Machines without
+/// Omarchy's boot tooling use Limine, the only other supported setup.
+pub fn detect_boot_backend() -> BootBackend {
+    if !is_executable_file(Path::new(OMARCHY_BOOT_BACKEND)) {
+        return BootBackend::Limine;
+    }
+    match Command::new(OMARCHY_BOOT_BACKEND).arg("--managed").output() {
+        Ok(output) if output.status.success() => {
+            parse_boot_backend(&String::from_utf8_lossy(&output.stdout))
+        }
+        _ => BootBackend::Limine,
+    }
+}
+
+fn parse_boot_backend(managed: &str) -> BootBackend {
+    let names = managed.split_whitespace().collect::<Vec<_>>();
+    match names.as_slice() {
+        ["systemd-boot"] => BootBackend::OmarchySystemdBoot,
+        names if names.contains(&"systemd-boot") => BootBackend::OmarchySwitching,
+        _ => BootBackend::Limine,
+    }
+}
 
 /// Describes everything needed to install a custom EDID into the system.
 #[derive(Debug, Clone)]
@@ -48,6 +97,7 @@ impl UninstallPlan {
 /// What the persistent EDID install will modify on the system.
 #[derive(Debug, Clone)]
 pub struct InstallPreview {
+    pub backend: BootBackend,
     pub connector: String,
     pub edid_source: String,
     pub firmware_target: String,
@@ -59,6 +109,7 @@ pub struct InstallPreview {
 
 #[derive(Debug, Clone)]
 pub struct UninstallPreview {
+    pub backend: BootBackend,
     pub connector: String,
     pub firmware_target: String,
     pub mkinitcpio_dropin: String,
@@ -70,6 +121,7 @@ pub struct UninstallPreview {
 /// Non-privileged view of whether drmcru's EDID override appears installed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledOverrideStatus {
+    pub backend: BootBackend,
     pub connector: String,
     pub edid_file_name: String,
     pub kernel_parameter: String,
@@ -79,6 +131,10 @@ pub struct InstalledOverrideStatus {
     pub bootloader_references_kernel_parameter: bool,
     pub bootloader_validation_deferred: bool,
     pub limine_entry_tool_references_kernel_parameter: bool,
+    /// /etc/cmdline.d/drmcru-edid.conf, which Omarchy's systemd-boot images read.
+    pub cmdline_dropin_references_kernel_parameter: bool,
+    /// Limine: cmdline entries in limine.conf. systemd-boot: Omarchy's current
+    /// boot images, by the command line each was built with.
     pub bootloader_cmdline_entries: usize,
     pub bootloader_cmdline_entries_with_kernel_parameter: usize,
     pub active_kernel_references_kernel_parameter: bool,
@@ -87,6 +143,7 @@ pub struct InstalledOverrideStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemSupportReport {
+    pub backend: BootBackend,
     pub pkexec_available: bool,
     pub mkinitcpio_available: bool,
     pub mkinitcpio_conf_present: bool,
@@ -97,6 +154,8 @@ pub struct SystemSupportReport {
     /// The desktop user cannot read the Limine config, so the root installer
     /// must validate it after authentication.
     pub limine_validation_deferred: bool,
+    /// omarchy-boot-sync and omarchy-boot-rebuild, which build systemd-boot images.
+    pub omarchy_boot_tools_available: bool,
     pub read_warnings: Vec<String>,
 }
 
@@ -149,19 +208,31 @@ impl SystemSupportReport {
     }
 
     pub fn has_rebuild_backend(&self) -> bool {
-        self.limine_mkinitcpio_available
+        match self.backend {
+            BootBackend::Limine => self.limine_mkinitcpio_available,
+            BootBackend::OmarchySystemdBoot => self.omarchy_boot_tools_available,
+            BootBackend::OmarchySwitching => false,
+        }
     }
 
     pub fn rebuild_backend_label(&self) -> &'static str {
-        if self.limine_mkinitcpio_available {
-            "verified per-kernel mkinitcpio builds"
-        } else {
-            "missing"
+        match self.backend {
+            _ if !self.has_rebuild_backend() => "missing",
+            BootBackend::OmarchySystemdBoot => "verified omarchy-boot-rebuild images",
+            _ => "verified per-kernel mkinitcpio builds",
         }
     }
 
     pub fn blocking_issues(&self) -> Vec<String> {
         let mut issues = Vec::new();
+        if self.backend == BootBackend::OmarchySwitching {
+            issues.push(
+                "Omarchy is switching boot loaders and keeps both Limine and systemd-boot images; finish the switch, then apply"
+                    .to_string(),
+            );
+            issues.extend(self.read_warnings.iter().cloned());
+            return issues;
+        }
         if !self.pkexec_available {
             issues.push("pkexec was not found in PATH".to_string());
         }
@@ -170,6 +241,16 @@ impl SystemSupportReport {
         }
         if !self.mkinitcpio_conf_present {
             issues.push("/etc/mkinitcpio.conf was not found".to_string());
+        }
+        if self.backend == BootBackend::OmarchySystemdBoot {
+            if !self.omarchy_boot_tools_available {
+                issues.push(
+                    "omarchy-boot-sync and omarchy-boot-rebuild are required to rebuild systemd-boot images"
+                        .to_string(),
+                );
+            }
+            issues.extend(self.read_warnings.iter().cloned());
+            return issues;
         }
         if !self.has_rebuild_backend() {
             issues.push(
@@ -187,7 +268,8 @@ impl SystemSupportReport {
     }
 
     pub fn summary_lines(&self) -> Vec<String> {
-        vec![
+        let mut lines = vec![
+            format!("Preflight: boot loader {}", self.backend.label()),
             format!("Preflight: pkexec {}", yes_no(self.pkexec_available)),
             format!(
                 "Preflight: mkinitcpio {}",
@@ -197,6 +279,19 @@ impl SystemSupportReport {
                 "Preflight: /etc/mkinitcpio.conf {}",
                 yes_no(self.mkinitcpio_conf_present)
             ),
+        ];
+        if self.backend == BootBackend::OmarchySystemdBoot {
+            lines.push(format!(
+                "Preflight: omarchy-boot-rebuild {}",
+                yes_no(self.omarchy_boot_tools_available)
+            ));
+            lines.push(format!(
+                "Preflight: rebuild backend {}",
+                self.rebuild_backend_label()
+            ));
+            return lines;
+        }
+        lines.extend([
             format!(
                 "Preflight: mkinitcpio presets {}",
                 yes_no(self.mkinitcpio_presets_present)
@@ -226,16 +321,19 @@ impl SystemSupportReport {
                     yes_no(self.limine_has_cmdline)
                 )
             },
-        ]
+        ]);
+        lines
     }
 
     pub fn report_text(&self) -> String {
         if self.is_supported() {
             self.summary_lines().join("\n")
         } else {
-            std::iter::once(
-                "Automatic Apply requires Limine entry-tool and its mkinitcpio integration; custom preset-only systems should use Export.".to_string(),
-            )
+            std::iter::once(match self.backend {
+                BootBackend::Limine => "Automatic Apply requires Limine entry-tool and its mkinitcpio integration; custom preset-only systems should use Export.",
+                _ => "Automatic Apply requires Omarchy's systemd-boot tooling, or Limine entry-tool with its mkinitcpio integration; other systems should use Export.",
+            }
+            .to_string())
             .chain(
                 self.blocking_issues()
                     .into_iter()
@@ -253,7 +351,32 @@ impl InstalledOverrideStatus {
             || self.mkinitcpio_references_firmware
             || self.bootloader_references_kernel_parameter
             || self.limine_entry_tool_references_kernel_parameter
+            || self.cmdline_dropin_references_kernel_parameter
             || self.active_kernel_references_kernel_parameter
+    }
+
+    /// Whether the configuration the backend's next image build reads has the parameter.
+    pub fn persistent_config_references_kernel_parameter(&self) -> bool {
+        match self.backend {
+            BootBackend::Limine => self.limine_entry_tool_references_kernel_parameter,
+            _ => self.cmdline_dropin_references_kernel_parameter,
+        }
+    }
+
+    /// Short name of the persistent configuration, for status lines.
+    pub fn persistent_config_label(&self) -> &'static str {
+        match self.backend {
+            BootBackend::Limine => "entry-tool",
+            _ => "cmdline.d",
+        }
+    }
+
+    /// What the boot entry counts refer to, for status lines.
+    pub fn boot_entries_label(&self) -> &'static str {
+        match self.backend {
+            BootBackend::Limine => "cmdline entries",
+            _ => "boot images",
+        }
     }
 
     pub fn is_active(&self) -> bool {
@@ -264,7 +387,7 @@ impl InstalledOverrideStatus {
         self.firmware_present
             && if self.bootloader_validation_deferred {
                 self.mkinitcpio_references_firmware
-                    && self.limine_entry_tool_references_kernel_parameter
+                    && self.persistent_config_references_kernel_parameter()
             } else {
                 self.bootloader_cmdline_entries > 0
                     && self.bootloader_cmdline_entries
@@ -286,18 +409,35 @@ impl InstalledOverrideStatus {
 }
 
 impl UninstallPreview {
-    pub fn from_plan(plan: &UninstallPlan) -> Self {
+    pub fn from_plan(plan: &UninstallPlan, backend: BootBackend) -> Self {
         Self {
+            backend,
             connector: plan.connector.clone(),
             firmware_target: plan.firmware_target().display().to_string(),
             mkinitcpio_dropin: MKINITCPIO_DROPIN.to_string(),
-            bootloader_conf: "/boot/limine.conf".to_string(),
-            limine_entry_tool_dropin: "/etc/limine-entry-tool.d/drmcru-edid.conf".to_string(),
+            bootloader_conf: LIMINE_CONF.to_string(),
+            limine_entry_tool_dropin: LIMINE_DROPIN.to_string(),
             kernel_parameter: plan.kernel_parameter.clone(),
         }
     }
 
     pub fn summary_lines(&self) -> Vec<String> {
+        if self.backend != BootBackend::Limine {
+            return vec![
+                format!("Connector:  {}", self.connector),
+                format!("Remove:     {}", self.firmware_target),
+                format!(
+                    "Patch:      {} (remove EDID from FILES)",
+                    self.mkinitcpio_dropin
+                ),
+                "Clean:      /etc/mkinitcpio.conf (remove any legacy EDID entry)".to_string(),
+                format!("Patch:      {CMDLINE_DROPIN} (remove kernel param)"),
+                format!("Parameter:  {}", self.kernel_parameter),
+                "Run:        omarchy-boot-rebuild, then verify every boot image".to_string(),
+                "Recovery:   snapshot entries in the boot menu keep their earlier boot images"
+                    .to_string(),
+            ];
+        }
         vec![
             format!("Connector:  {}", self.connector),
             format!("Remove:     {}", self.firmware_target),
@@ -323,19 +463,39 @@ impl UninstallPreview {
 }
 
 impl InstallPreview {
-    pub fn from_plan(plan: &InstallPlan) -> Self {
+    pub fn from_plan(plan: &InstallPlan, backend: BootBackend) -> Self {
         Self {
+            backend,
             connector: plan.connector.clone(),
             edid_source: plan.edid_source.display().to_string(),
             firmware_target: plan.firmware_target().display().to_string(),
             mkinitcpio_dropin: MKINITCPIO_DROPIN.to_string(),
-            bootloader_conf: "/boot/limine.conf".to_string(),
-            limine_entry_tool_dropin: "/etc/limine-entry-tool.d/drmcru-edid.conf".to_string(),
+            bootloader_conf: LIMINE_CONF.to_string(),
+            limine_entry_tool_dropin: LIMINE_DROPIN.to_string(),
             kernel_parameter: plan.kernel_parameter.clone(),
         }
     }
 
     pub fn summary_lines(&self) -> Vec<String> {
+        if self.backend != BootBackend::Limine {
+            return vec![
+                format!("Connector:  {}", self.connector),
+                format!(
+                    "Copy EDID:  {} → {}",
+                    self.edid_source, self.firmware_target
+                ),
+                format!(
+                    "Patch:      {} (append EDID to FILES)",
+                    self.mkinitcpio_dropin
+                ),
+                "Migrate:    /etc/mkinitcpio.conf (remove any legacy EDID entry)".to_string(),
+                format!("Patch:      {CMDLINE_DROPIN} (add kernel param)"),
+                format!("Parameter:  {}", self.kernel_parameter),
+                "Run:        omarchy-boot-rebuild, then verify every boot image".to_string(),
+                "Recovery:   snapshot entries in the boot menu keep their earlier boot images"
+                    .to_string(),
+            ];
+        }
         vec![
             format!("Connector:  {}", self.connector),
             format!(
@@ -396,6 +556,49 @@ pub enum InstallError {
 }
 
 pub fn inspect_system_support() -> SystemSupportReport {
+    match detect_boot_backend() {
+        BootBackend::Limine => inspect_limine_support(),
+        backend => inspect_omarchy_systemd_boot_support(backend),
+    }
+}
+
+fn inspect_omarchy_systemd_boot_support(backend: BootBackend) -> SystemSupportReport {
+    let mut read_warnings = Vec::new();
+    let mkinitcpio_conf_present = path_exists(
+        Path::new("/etc/mkinitcpio.conf"),
+        "mkinitcpio config",
+        &mut read_warnings,
+    );
+    if backend == BootBackend::OmarchySystemdBoot {
+        for command in ["lsinitcpio", "pacman", "sha256sum", "realpath"] {
+            if !command_exists(command) {
+                read_warnings.push(format!("{command} is required for verified automatic installation; manual Export remains available"));
+            }
+        }
+        if !Path::new(OMARCHY_BOOT_STORE).join("current").is_dir() {
+            read_warnings.push(format!(
+                "Omarchy's boot store was not found at {OMARCHY_BOOT_STORE}"
+            ));
+        }
+    }
+    SystemSupportReport {
+        backend,
+        pkexec_available: command_exists("pkexec"),
+        mkinitcpio_available: command_exists("mkinitcpio"),
+        mkinitcpio_conf_present,
+        mkinitcpio_presets_present: false,
+        limine_mkinitcpio_available: false,
+        limine_conf_present: false,
+        limine_has_cmdline: false,
+        limine_validation_deferred: false,
+        omarchy_boot_tools_available: ["omarchy-boot-sync", "omarchy-boot-rebuild"]
+            .iter()
+            .all(|command| is_executable_file(&Path::new("/usr/bin").join(command))),
+        read_warnings,
+    }
+}
+
+fn inspect_limine_support() -> SystemSupportReport {
     let mut report = inspect_system_support_with_paths(
         Path::new("/etc/mkinitcpio.conf"),
         Path::new("/etc/mkinitcpio.d"),
@@ -450,6 +653,7 @@ fn inspect_system_support_with_paths(
         inspect_limine_config(limine_conf, &mut read_warnings);
 
     SystemSupportReport {
+        backend: BootBackend::Limine,
         pkexec_available,
         mkinitcpio_available,
         mkinitcpio_conf_present,
@@ -458,6 +662,7 @@ fn inspect_system_support_with_paths(
         limine_conf_present,
         limine_has_cmdline,
         limine_validation_deferred,
+        omarchy_boot_tools_available: false,
         read_warnings,
     }
 }
@@ -495,6 +700,21 @@ fn inspect_limine_config_read(
 }
 
 pub fn inspect_installed_override(plan: &UninstallPlan) -> InstalledOverrideStatus {
+    if detect_boot_backend() != BootBackend::Limine {
+        return inspect_systemd_boot_override_with_paths(
+            &plan.connector,
+            &plan.edid_file_name,
+            &plan.kernel_parameter,
+            SystemdBootInspectionPaths {
+                firmware_target: &plan.firmware_target(),
+                mkinitcpio_conf: Path::new("/etc/mkinitcpio.conf"),
+                mkinitcpio_dropin: Path::new(MKINITCPIO_DROPIN),
+                cmdline_dropin: Path::new(CMDLINE_DROPIN),
+                boot_store: Path::new(OMARCHY_BOOT_STORE),
+                active_cmdline: Path::new("/proc/cmdline"),
+            },
+        );
+    }
     inspect_override_with_paths(
         &plan.connector,
         &plan.edid_file_name,
@@ -503,8 +723,8 @@ pub fn inspect_installed_override(plan: &UninstallPlan) -> InstalledOverrideStat
             firmware_target: &plan.firmware_target(),
             mkinitcpio_conf: Path::new("/etc/mkinitcpio.conf"),
             mkinitcpio_dropin: Path::new(MKINITCPIO_DROPIN),
-            bootloader_conf: Path::new("/boot/limine.conf"),
-            limine_entry_tool_dropin: Path::new("/etc/limine-entry-tool.d/drmcru-edid.conf"),
+            bootloader_conf: Path::new(LIMINE_CONF),
+            limine_entry_tool_dropin: Path::new(LIMINE_DROPIN),
             active_cmdline: Path::new("/proc/cmdline"),
         },
     )
@@ -594,6 +814,7 @@ fn inspect_override_with_paths(
     );
 
     InstalledOverrideStatus {
+        backend: BootBackend::Limine,
         connector: connector.to_string(),
         edid_file_name: edid_file_name.to_string(),
         kernel_parameter: kernel_parameter.to_string(),
@@ -603,11 +824,131 @@ fn inspect_override_with_paths(
         bootloader_references_kernel_parameter,
         bootloader_validation_deferred,
         limine_entry_tool_references_kernel_parameter,
+        cmdline_dropin_references_kernel_parameter: false,
         bootloader_cmdline_entries,
         bootloader_cmdline_entries_with_kernel_parameter,
         active_kernel_references_kernel_parameter,
         read_warnings,
     }
+}
+
+struct SystemdBootInspectionPaths<'a> {
+    firmware_target: &'a Path,
+    mkinitcpio_conf: &'a Path,
+    mkinitcpio_dropin: &'a Path,
+    cmdline_dropin: &'a Path,
+    boot_store: &'a Path,
+    active_cmdline: &'a Path,
+}
+
+fn inspect_systemd_boot_override_with_paths(
+    connector: &str,
+    edid_file_name: &str,
+    kernel_parameter: &str,
+    paths: SystemdBootInspectionPaths<'_>,
+) -> InstalledOverrideStatus {
+    let mut read_warnings = Vec::new();
+    let firmware_present =
+        path_exists(paths.firmware_target, "firmware target", &mut read_warnings);
+    let target = paths.firmware_target.display().to_string();
+    let mkinitcpio_references_firmware = file_references_mkinitcpio_firmware(
+        paths.mkinitcpio_conf,
+        &target,
+        "mkinitcpio config",
+        &mut read_warnings,
+    ) || file_references_mkinitcpio_firmware(
+        paths.mkinitcpio_dropin,
+        &target,
+        "mkinitcpio drop-in",
+        &mut read_warnings,
+    );
+    let cmdline_dropin_references_kernel_parameter = file_contains_kernel_mapping(
+        paths.cmdline_dropin,
+        kernel_parameter,
+        "kernel command-line drop-in",
+        &mut read_warnings,
+    );
+    let (images, images_with_kernel_parameter, deferred) =
+        boot_store_reference_stats(paths.boot_store, kernel_parameter, &mut read_warnings);
+    let active_kernel_references_kernel_parameter = file_contains_kernel_mapping(
+        paths.active_cmdline,
+        kernel_parameter,
+        "active kernel command line",
+        &mut read_warnings,
+    );
+
+    InstalledOverrideStatus {
+        backend: BootBackend::OmarchySystemdBoot,
+        connector: connector.to_string(),
+        edid_file_name: edid_file_name.to_string(),
+        kernel_parameter: kernel_parameter.to_string(),
+        firmware_target: paths.firmware_target.to_path_buf(),
+        firmware_present,
+        mkinitcpio_references_firmware,
+        bootloader_references_kernel_parameter: images_with_kernel_parameter > 0,
+        bootloader_validation_deferred: deferred,
+        limine_entry_tool_references_kernel_parameter: false,
+        cmdline_dropin_references_kernel_parameter,
+        bootloader_cmdline_entries: images,
+        bootloader_cmdline_entries_with_kernel_parameter: images_with_kernel_parameter,
+        active_kernel_references_kernel_parameter,
+        read_warnings,
+    }
+}
+
+/// Count Omarchy's current boot images (one per installed kernel) and those
+/// built with the mapping. Each image's manifest records its command line.
+fn boot_store_reference_stats(
+    store: &Path,
+    kernel_parameter: &str,
+    warnings: &mut Vec<String>,
+) -> (usize, usize, bool) {
+    let current = store.join("current");
+    let entries = match fs::read_dir(&current) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return (0, 0, false),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return (0, 0, true),
+        Err(error) => {
+            warnings.push(format!(
+                "Could not inspect boot images in {}: {error}",
+                current.display()
+            ));
+            return (0, 0, false);
+        }
+    };
+    let mut images = 0;
+    let mut matching = 0;
+    for entry in entries {
+        let link = match entry {
+            Ok(entry) => entry.path(),
+            Err(error) => {
+                warnings.push(format!("Could not inspect a boot image: {error}"));
+                continue;
+            }
+        };
+        if !fs::symlink_metadata(&link).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            continue;
+        }
+        images += 1;
+        let manifest = link.join("manifest");
+        match fs::read_to_string(&manifest) {
+            Ok(contents) => {
+                if contents
+                    .lines()
+                    .rev()
+                    .find_map(|line| line.strip_prefix("CMDLINE="))
+                    .is_some_and(|cmdline| text_contains_kernel_mapping(cmdline, kernel_parameter))
+                {
+                    matching += 1;
+                }
+            }
+            Err(error) => warnings.push(format!(
+                "Could not read boot image manifest {}: {error}",
+                manifest.display()
+            )),
+        }
+    }
+    (images, matching, false)
 }
 
 fn path_exists(path: &Path, label: &str, warnings: &mut Vec<String>) -> bool {
@@ -823,6 +1164,7 @@ pub fn build_install_script(plan: &InstallPlan) -> String {
         .ok()
         .map(|bytes| sha256_hex(&bytes));
     build_override_script(
+        BootBackend::Limine,
         &plan.connector,
         &plan.edid_file_name,
         Some(&plan.edid_source),
@@ -830,8 +1172,13 @@ pub fn build_install_script(plan: &InstallPlan) -> String {
     )
 }
 
-fn build_install_script_with_sha256(plan: &InstallPlan, edid_sha256: &str) -> String {
+fn build_install_script_with_sha256(
+    plan: &InstallPlan,
+    backend: BootBackend,
+    edid_sha256: &str,
+) -> String {
     build_override_script(
+        backend,
         &plan.connector,
         &plan.edid_file_name,
         Some(&plan.edid_source),
@@ -839,11 +1186,12 @@ fn build_install_script_with_sha256(plan: &InstallPlan, edid_sha256: &str) -> St
     )
 }
 
-pub fn build_uninstall_script(plan: &UninstallPlan) -> String {
-    build_override_script(&plan.connector, &plan.edid_file_name, None, None)
+pub fn build_uninstall_script(plan: &UninstallPlan, backend: BootBackend) -> String {
+    build_override_script(backend, &plan.connector, &plan.edid_file_name, None, None)
 }
 
 fn build_override_script(
+    backend: BootBackend,
     connector: &str,
     name: &str,
     source: Option<&Path>,
@@ -861,7 +1209,41 @@ fn build_override_script(
     let files_awk = shell_quote(include_str!("mkinitcpio_files.awk"));
     let cmdline_awk = shell_quote(include_str!("kernel_cmdline.awk"));
     let entry_awk = shell_quote(include_str!("limine_entry.awk"));
+    let common = include_str!("transaction_common.sh");
     let mkinit_helpers = include_str!("mkinitcpio_dropin.sh");
+    if backend != BootBackend::Limine {
+        // The script itself refuses a machine part way through a switch.
+        let transaction = include_str!("systemd_boot_transaction.sh");
+        return format!(
+            r##"#!/bin/bash
+OPERATION={operation}
+CONNECTOR={connector}
+EDID_NAME={name}
+EDID_SOURCE={source}
+EDID_SHA256={edid_sha256}
+LSINITCPIO_BIN="/usr/bin/lsinitcpio"
+BOOT_BACKEND_BIN="{OMARCHY_BOOT_BACKEND}"
+BOOT_SYNC_BIN="/usr/bin/omarchy-boot-sync"
+BOOT_REBUILD_BIN="/usr/bin/omarchy-boot-rebuild"
+BOOT_STORE="{OMARCHY_BOOT_STORE}"
+FIRMWARE_ROOT="/lib/firmware"
+FIRMWARE_TARGET="$FIRMWARE_ROOT/edid/$EDID_NAME"
+MKINIT="/etc/mkinitcpio.conf"
+MKINIT_DROPIN_DIR="$MKINIT.d"
+MKINIT_DROPIN="$MKINIT_DROPIN_DIR/20-drmcru.conf"
+CMDLINE_DIR="/etc/cmdline.d"
+CMDLINE_DROPIN="$CMDLINE_DIR/drmcru-edid.conf"
+PACKAGE_LOCK="/var/lib/pacman/db.lck"
+TRANSACTION_ROOT="/var/tmp"
+DRM_ROOT="/sys/class/drm"
+FILES_AWK={files_awk}
+CMDLINE_AWK={cmdline_awk}
+{common}
+{mkinit_helpers}
+{transaction}
+"##
+        );
+    }
     let transaction = include_str!("boot_transaction.sh");
     format!(
         r##"#!/bin/bash
@@ -887,6 +1269,7 @@ LIMINE_CONFIG="/etc/limine-entry-tool.conf"
 LIMINE_DEFAULT_CONFIG="/etc/default/limine"
 LIMINE_VENDOR_DIR="/usr/share/limine-entry-tool.d"
 LIMINE_FUNCTIONS="/usr/lib/limine/limine-common-functions"
+OMARCHY_BOOT_BACKEND_BIN="{OMARCHY_BOOT_BACKEND}"
 BOOT_HOOKS="/etc/boot/hooks"
 BOOT_LOCK="/run/lock/boot-partition.lock"
 PACKAGE_LOCK="/var/lib/pacman/db.lck"
@@ -897,6 +1280,7 @@ DRM_ROOT="/sys/class/drm"
 FILES_AWK={files_awk}
 CMDLINE_AWK={cmdline_awk}
 ENTRY_AWK={entry_awk}
+{common}
 {mkinit_helpers}
 {transaction}
 "##
@@ -1015,7 +1399,11 @@ pub fn install(plan: &InstallPlan) -> Result<InstallReport, InstallError> {
         return Err(InstallError::UnsupportedSystem(support.report_text()));
     }
 
-    run_privileged_script(&build_install_script_with_sha256(plan, &edid_sha256))
+    run_privileged_script(&build_install_script_with_sha256(
+        plan,
+        support.backend,
+        &edid_sha256,
+    ))
 }
 
 /// Run the uninstall. Returns a report on success, or an error.
@@ -1025,7 +1413,7 @@ pub fn uninstall(plan: &UninstallPlan) -> Result<InstallReport, InstallError> {
     if !support.is_supported() {
         return Err(InstallError::UnsupportedSystem(support.report_text()));
     }
-    run_privileged_script(&build_uninstall_script(plan))
+    run_privileged_script(&build_uninstall_script(plan, support.backend))
 }
 
 fn run_privileged_script(script: &str) -> Result<InstallReport, InstallError> {
@@ -1228,3 +1616,7 @@ fn sha256_hex(data: &[u8]) -> String {
 #[cfg(test)]
 #[path = "install_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "install_systemd_boot_tests.rs"]
+mod systemd_boot_tests;

@@ -137,18 +137,20 @@ fn report_text(
                 "deferred (permission denied)".to_string()
             } else {
                 format!(
-                    "{} ({}/{} cmdline entries)",
+                    "{} ({}/{} {})",
                     yes_no(status.bootloader_references_kernel_parameter),
                     status.bootloader_cmdline_entries_with_kernel_parameter,
-                    status.bootloader_cmdline_entries
+                    status.bootloader_cmdline_entries,
+                    status.boot_entries_label()
                 )
             };
             lines.push(format!(
-                "   Override files: firmware {}, mkinitcpio {}, boot config {}, entry-tool {}, active kernel {}",
+                "   Override files: firmware {}, mkinitcpio {}, boot config {}, {} {}, active kernel {}",
                 yes_no(status.firmware_present),
                 yes_no(status.mkinitcpio_references_firmware),
                 boot_config,
-                yes_no(status.limine_entry_tool_references_kernel_parameter),
+                status.persistent_config_label(),
+                yes_no(status.persistent_config_references_kernel_parameter()),
                 yes_no(status.active_kernel_references_kernel_parameter)
             ));
             lines.push(format!(
@@ -241,6 +243,7 @@ mod tests {
 
     fn sample_support() -> SystemSupportReport {
         SystemSupportReport {
+            backend: install::BootBackend::Limine,
             pkexec_available: true,
             mkinitcpio_available: true,
             mkinitcpio_conf_present: true,
@@ -249,12 +252,14 @@ mod tests {
             limine_conf_present: true,
             limine_has_cmdline: true,
             limine_validation_deferred: false,
+            omarchy_boot_tools_available: false,
             read_warnings: Vec::new(),
         }
     }
 
     fn sample_override() -> InstalledOverrideStatus {
         InstalledOverrideStatus {
+            backend: install::BootBackend::Limine,
             connector: "DP-1".to_string(),
             edid_file_name: "drmcru_custom_DP-1.bin".to_string(),
             kernel_parameter: "drm.edid_firmware=DP-1:edid/drmcru_custom_DP-1.bin".to_string(),
@@ -264,6 +269,7 @@ mod tests {
             bootloader_references_kernel_parameter: true,
             bootloader_validation_deferred: false,
             limine_entry_tool_references_kernel_parameter: true,
+            cmdline_dropin_references_kernel_parameter: false,
             bootloader_cmdline_entries: 1,
             bootloader_cmdline_entries_with_kernel_parameter: 1,
             active_kernel_references_kernel_parameter: true,
