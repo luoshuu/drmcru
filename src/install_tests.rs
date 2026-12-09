@@ -71,10 +71,12 @@ impl ScriptFixture {
             fixture.dir.join("common-functions"),
             r#"
 load_config() {
+    [ ! -e "$TEST_ROOT/fail-load-config" ] || return 1
     ESP_PATH="$TEST_ROOT/boot"
     ENABLE_UKI="$TEST_UKI"
     CUSTOM_UKI_NAME="${TEST_CUSTOM_UKI_NAME:-}"
     MKINITCPIO_FALLBACK="$TEST_FALLBACK"
+    if [ -f "$TEST_ROOT/extra-limine-config" ]; then set -a; source "$TEST_ROOT/extra-limine-config"; set +a; fi
 }
 check_boot_partition() { return 0; }
 is_uefi() { [ "$TEST_UKI" = yes ]; }
@@ -285,6 +287,54 @@ fn staged_install_preserves_fallback_arguments_and_keeps_recovery() {
     );
     assert_eq!(fs::read(fixture.firmware()).unwrap(), b"new-edid");
     assert!(!fixture.dir.join("locks/package.lock").exists());
+}
+#[test]
+fn entry_tool_cleanup_of_initrd_and_duplicate_arguments_is_expected() {
+    const ARGS: &str = "root=UUID=test initrd=/intel-ucode.img quiet quiet splash";
+    for uki in ["no", "yes"] {
+        let fixture = ScriptFixture::new();
+        fs::write(fixture.dir.join("kernel-cmdline"), ARGS).unwrap();
+        success(&fixture.run_options(false, "DP-1", &[("TEST_UKI", uki)]));
+        let menu = fs::read_to_string(fixture.dir.join("limine.conf")).unwrap();
+        let installed = menu
+            .lines()
+            .filter(|line| line.contains("drm.edid_firmware="))
+            .collect::<Vec<_>>();
+        assert!(!installed.is_empty(), "{menu}");
+        for line in installed {
+            assert_eq!(line.matches("quiet").count(), 1, "{line}");
+            assert_eq!(line.contains("initrd="), uki == "yes", "{line}");
+        }
+        // The source configuration keeps initrd= so the entry tool can use it.
+        let own = fs::read_to_string(fixture.dir.join("default.conf")).unwrap();
+        assert!(own.contains("initrd=/intel-ucode.img"), "{own}");
+    }
+}
+#[test]
+fn limine_config_cannot_override_installer_variables() {
+    let fixture = ScriptFixture::new();
+    fs::write(
+        fixture.dir.join("extra-limine-config"),
+        "OPERATION=remove\nEDID_NAME=hijacked.bin\nCONNECTOR=HDMI-A-9\nENTRY_TOOL_BIN=/bin/false\nFIRMWARE_ROOT=/nonexistent\nKEYS=bogus\n",
+    )
+    .unwrap();
+    success(&fixture.run(false));
+    assert_eq!(fs::read(fixture.firmware()).unwrap(), b"new-edid");
+    let menu = fs::read_to_string(fixture.dir.join("limine.conf")).unwrap();
+    assert!(menu.contains("drm.edid_firmware=DP-1:edid/drmcru_custom_DP-1.bin"));
+    assert!(!menu.contains("hijacked"));
+}
+#[test]
+fn failing_limine_config_load_stops_before_changes() {
+    let fixture = ScriptFixture::new();
+    let before = fixture.boot();
+    fs::write(fixture.dir.join("fail-load-config"), "").unwrap();
+    let output = fixture.run(false);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Could not load the Limine configuration")
+    );
+    assert_eq!(fixture.boot(), before);
 }
 #[test]
 fn zero_exit_without_a_built_image_is_rejected_and_rolled_back() {
@@ -572,6 +622,50 @@ fn successful_hooks_cannot_change_verified_kernels_arguments_or_recovery() {
         assert!(!fixture.run(false).status.success(), "{change}");
         assert_eq!(fixture.boot(), before);
     }
+}
+
+#[test]
+fn hooks_that_replace_firmware_are_rejected_and_rolled_back() {
+    for stage in ["pre", "post"] {
+        let fixture = ScriptFixture::new();
+        let before = fixture.boot();
+        let hook = fixture.dir.join(format!("hooks/{stage}.d/firmware"));
+        fs::write(
+            &hook,
+            "#!/bin/bash\nprintf swapped > \"$TEST_ROOT/firmware-root/edid/drmcru_custom_DP-1.bin\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let output = fixture.run(false);
+        assert!(!output.status.success(), "{stage}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("outdated firmware") || stderr.contains("changed verified firmware"),
+            "{stage}: {stderr}"
+        );
+        assert_eq!(fixture.boot(), before);
+        assert!(!fixture.firmware().exists());
+    }
+}
+
+#[test]
+fn rollback_removes_a_non_empty_directory_that_replaced_a_file() {
+    let fixture = ScriptFixture::new();
+    let before = fixture.boot();
+    let hook = fixture.dir.join("hooks/post.d/replace");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/bash\nset -e\ntarget=\"$TEST_ROOT/boot/{MACHINE}/linux-test/initramfs\"\nrm -f \"$target\"\nmkdir -p \"$target/nested/deeper\"\nprintf x > \"$target/nested/deeper/file\"\nprintf y > \"$target/file\"\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = fixture.run(false);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Restored configuration"), "{stderr}");
+    assert_eq!(fixture.boot(), before);
 }
 
 #[test]

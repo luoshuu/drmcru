@@ -80,6 +80,9 @@ cmdline() {
     printf '%s\n' "$output" | tail -n 1
 }
 canonical() { printf '%s\n' "$1" | awk -v operation=keep "$CMDLINE_AWK"; }
+# Arguments as limine-entry-tool writes them; used only for verification.
+STRIP_INITRD=1
+effective() { printf '%s\n' "$1" | awk -v operation=keep -v clean=1 -v strip_initrd="$STRIP_INITRD" "$CMDLINE_AWK"; }
 old_value() {
     awk -v key="$1" '
         {
@@ -149,7 +152,7 @@ check_image() {
         [ -e "$actual" ] || actual="$extract/lib/firmware/$file"
         resolved="$(realpath -e -- "$actual")"
         [[ "$resolved" == "$extract/"* ]] || die "Firmware escapes extracted image: $file"
-        cmp -s -- "$FIRMWARE_ROOT/$file" "$resolved" || die "Image $key contains missing or outdated firmware: $file"
+        cmp -s -- "$TX/firmware/$file" "$resolved" || die "Image $key contains missing or outdated firmware: $file"
     done <<< "$mappings"
     if [ "$OPERATION" = remove ] && [ "$KEEP_FIRMWARE" -eq 0 ]; then
         [ ! -e "$extract/usr/lib/firmware/edid/$EDID_NAME" ] && [ ! -e "$extract/lib/firmware/edid/$EDID_NAME" ] || die "Image $key still contains the removed EDID"
@@ -158,7 +161,7 @@ check_image() {
         "$OBJCOPY_BIN" --only-section=.cmdline -O binary "$image" "$TX/embedded-cmdline"
         embedded="$(tr -d '\000' < "$TX/embedded-cmdline")"
         if [ "$EMBED_CMDLINE" -eq 1 ]; then
-            [ "$(canonical "$embedded")" = "${EXPECTED_CMDLINES[$key]}" ] || die "UKI command line differs for $key"
+            [ "$(effective "$embedded")" = "${EXPECTED_CMDLINES[$key]}" ] || die "UKI command line differs for $key"
         else
             [ -z "$embedded" ] || die "Unexpected embedded UKI command line for $key"
         fi
@@ -179,7 +182,7 @@ check_installed_entry() {
     awk -v wanted="$relative" "$ENTRY_AWK" "$LIMINE" > "$TX/installed-entry"
     actual="$(sed -n 's/^[[:space:]]*cmdline:[[:space:]]*//p' "$TX/installed-entry" | tail -n1)"
     if [ "$IMAGE_KIND" != uki ] || [ "$EMBED_CMDLINE" -eq 0 ] || [ -n "$actual" ]; then
-        [ "$(canonical "$actual")" = "${EXPECTED_CMDLINES[$key]}" ] || die "Installed boot arguments differ for $key"
+        [ "$(effective "$actual")" = "${EXPECTED_CMDLINES[$key]}" ] || die "Installed boot arguments differ for $key"
     fi
 }
 refresh_hashes() {
@@ -216,7 +219,27 @@ for directory in "$MKINIT_DROPIN_DIR" "$LIMINE_DROPIN_DIR" "${LIMINE_DEFAULT_CON
 done
 # This is a root-owned library shipped by the supported Limine package.
 source "$LIMINE_FUNCTIONS"
-load_config
+# load_config exports every KEY=VALUE it reads. Run it in a subshell and copy
+# back only the settings used here so configs cannot replace installer state.
+load_limine_settings() {
+    local entry name loaded=0
+    while IFS= read -r -d '' entry; do
+        name="${entry%%=*}"
+        case "$name" in
+            ESP_PATH|ENABLE_UKI|CUSTOM_UKI_NAME|MKINITCPIO_FALLBACK|MKINITCPIO_UKI_OPTIONS)
+                printf -v "$name" '%s' "${entry#*=}"; export "${name?}" ;;
+            .loaded) loaded=1 ;;
+        esac
+    done < <(
+        load_config >&2 || exit 1
+        for name in ESP_PATH ENABLE_UKI CUSTOM_UKI_NAME MKINITCPIO_FALLBACK MKINITCPIO_UKI_OPTIONS; do
+            [ -z "${!name+x}" ] || printf '%s=%s\0' "$name" "${!name}"
+        done
+        printf '.loaded=\0'
+    )
+    [ "$loaded" -eq 1 ] || die "Could not load the Limine configuration"
+}
+load_limine_settings
 resolved_esp="$(realpath -e -- "$ESP_PATH")"; resolved_boot="$(realpath -e -- "$BOOT_ROOT")"
 [ "$resolved_esp" = "$resolved_boot" ] || die "Automatic installation currently requires the Limine boot partition at $BOOT_ROOT"
 check_boot_partition "$BOOT_ROOT"
@@ -235,7 +258,7 @@ if [ -n "${CUSTOM_UKI_NAME:-}" ]; then
 fi
 IMAGE_KIND=initramfs; EMBED_CMDLINE=1
 if [ "${ENABLE_UKI:-no}" = yes ] && is_uefi; then
-    IMAGE_KIND=uki
+    IMAGE_KIND=uki; STRIP_INITRD=0
     if is_sb_installed && is_snapper_installed; then EMBED_CMDLINE=0; fi
 fi
 declare -a UKI_OPTIONS=()
@@ -267,7 +290,7 @@ if [ "$OPERATION" = add ]; then
         [ "$edid_actual_hash" = "$EDID_SHA256" ] || die "EDID source changed during authorization"
     fi
 fi
-mkdir -- "$TX/boot"
+mkdir -- "$TX/boot" "$TX/firmware"
 cp -R --no-dereference --preserve=timestamps -- "$BOOT_ROOT/." "$TX/boot/"
 diff -qr --no-dereference -- "$TX/boot" "$BOOT_ROOT" >/dev/null
 SNAPSHOT_READY=1
@@ -370,7 +393,7 @@ for key in "${KEYS[@]}"; do
         END { print result }
     ')"
     expected="$(printf '%s\n%s\n' "$base" "$inherited" | RETAINED_OTHERS="$retained" awk -v operation="$OPERATION" -v connector="$CONNECTOR" -v firmware="edid/$EDID_NAME" -v suppressed="$removals" -v replace_others=1 "$CMDLINE_AWK")"
-    EXPECTED_CMDLINES[$key]="$expected"
+    EXPECTED_CMDLINES[$key]="$(effective "$expected")"
     contribution="$(printf '\n%s\n' "$inherited" | awk -v operation="$OPERATION" -v connector="$CONNECTOR" -v firmware="edid/$EDID_NAME" -v suppressed="$removals" "$CMDLINE_AWK")"
     [ -z "$contribution" ] || printf '# drmcru-map[%s]= %s\n' "$key" "$contribution" >> "$TX/new-owned.conf"
     [ -z "$extra" ] || printf '# drmcru-extra[%s]=%s\n' "$key" "$extra" >> "$TX/new-owned.conf"
@@ -395,7 +418,7 @@ if [ "$NEED_COMMAND_BLOCK" -eq 1 ]; then
 fi
 for key in "${KEYS[@]}"; do
     current="$(cmdline "$key")"
-    [ "$(canonical "$current")" = "${EXPECTED_CMDLINES[$key]}" ] || die "A higher-priority Limine setting overrides $key; use Export"
+    [ "$(effective "$current")" = "${EXPECTED_CMDLINES[$key]}" ] || die "A higher-priority Limine setting overrides $key; use Export"
 done
 if [ "$OPERATION" = add ]; then
     backup_file "$FIRMWARE_TARGET"
@@ -413,6 +436,14 @@ for key in "${KEYS[@]}"; do
         [ -n "$mapping" ] || continue
         file="${mapping#*:}"
         [ -f "$FIRMWARE_ROOT/$file" ] || die "Referenced EDID firmware is missing: $file"
+        # Images are checked against this snapshot, not the mutable installed copy.
+        if [ ! -f "$TX/firmware/$file" ]; then
+            mkdir -p -- "$TX/firmware/${file%/*}"
+            cp -- "$FIRMWARE_ROOT/$file" "$TX/firmware/$file"
+            if [ "$OPERATION" = add ] && [ "$file" = "edid/$EDID_NAME" ]; then
+                cmp -s -- "$TX/edid.bin" "$TX/firmware/$file" || die "Installed EDID firmware differs from the authorized file"
+            fi
+        fi
         append_firmware() { local FIRMWARE_TARGET="$FIRMWARE_ROOT/$file"; update_mkinitcpio_dropin add; }
         append_firmware
     done <<< "$mappings"
@@ -557,8 +588,12 @@ cmp -s -- "$TX/hashed-menu" "$LIMINE" || die "A boot hook changed verified resou
 grep -q '^# BEGIN drmcru recovery$' "$LIMINE" || die "A boot hook removed the recovery entry"
 for key in "${KEYS[@]}"; do
     current="$(cmdline "$key")"
-    [ "$(canonical "$current")" = "${EXPECTED_CMDLINES[$key]}" ] || die "A boot hook changed kernel arguments for $key"
+    [ "$(effective "$current")" = "${EXPECTED_CMDLINES[$key]}" ] || die "A boot hook changed kernel arguments for $key"
 done
+while IFS= read -r -d '' path; do
+    file="${path#"$TX/firmware/"}"
+    cmp -s -- "$path" "$FIRMWARE_ROOT/$file" || die "A boot hook changed verified firmware: $file"
+done < <(find "$TX/firmware" -type f -print0)
 if [ "$OPERATION" = add ]; then check_mapping "$CONNECTOR:edid/$EDID_NAME"; fi
 sync -f "$BOOT_ROOT"
 COMMITTED=1
