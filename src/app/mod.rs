@@ -17,6 +17,7 @@ use editors::{
 };
 pub(crate) use provenance::{ExtensionRow, ModeKey, ModeProvenance, push_mode_source};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::mpsc;
 
 #[derive(Debug)]
@@ -43,6 +44,7 @@ pub struct AppState {
     pub(crate) details_dialog: Option<DetailsDialog>,
     pub(crate) export_confirm_dialog: Option<ExportConfirmDialog>,
     pub(crate) export_dialog: Option<ExportDialog>,
+    pub(crate) pending_export_dir: Option<PathBuf>,
     pub(crate) apply_confirm_dialog: Option<ApplyConfirmDialog>,
     pub(crate) apply_result_dialog: Option<ApplyResultDialog>,
     pub(crate) applying_in_progress: bool,
@@ -166,6 +168,7 @@ impl AppState {
             details_dialog: None,
             export_confirm_dialog: None,
             export_dialog: None,
+            pending_export_dir: None,
             apply_confirm_dialog: None,
             apply_result_dialog: None,
             applying_in_progress: false,
@@ -590,6 +593,7 @@ impl AppState {
                 }
                 ModalButton::Cancel => {
                     self.export_confirm_dialog = None;
+                    self.pending_export_dir = None;
                     self.status = "Export cancelled after validation warnings.".to_string();
                 }
             }

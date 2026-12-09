@@ -929,6 +929,10 @@ impl AppState {
             dialog.path.buffer.trim(),
             std::env::var_os("HOME").as_deref().map(Path::new),
         );
+        self.import_edid_from_path(&path);
+    }
+
+    pub(crate) fn import_edid_from_path(&mut self, path: &Path) {
         if path.as_os_str().is_empty() {
             self.status = "Import path is empty.".to_string();
             return;
@@ -940,7 +944,7 @@ impl AppState {
             return;
         }
 
-        let raw = match read_import_file(&path) {
+        let raw = match read_import_file(path) {
             Ok(raw) => raw,
             Err(error) => {
                 self.status = format!("Import failed: could not read {}: {error}", path.display());
@@ -950,10 +954,10 @@ impl AppState {
 
         let result = if let Some(workspace) = self.selected_workspace_mut() {
             workspace
-                .import_working_raw(raw, &path)
+                .import_working_raw(raw, path)
                 .map_err(|error| error.to_string())
         } else {
-            EdidWorkspace::imported(raw, &path)
+            EdidWorkspace::imported(raw, path)
                 .map_err(|error| error.to_string())
                 .and_then(|workspace| {
                     let slot = self
@@ -985,7 +989,31 @@ impl AppState {
         }
     }
 
+    #[cfg(feature = "gui")]
+    pub(crate) fn preflight_export_connector(&mut self) -> Option<String> {
+        let Some(monitor) = self.selected_monitor() else {
+            self.status = "No monitor selected.".to_string();
+            return None;
+        };
+        let connector = monitor.connector.clone();
+        let Some(workspace) = self.selected_workspace() else {
+            self.status = "Selected monitor has no readable EDID to export.".to_string();
+            return None;
+        };
+        if !workspace.has_changes() {
+            self.status =
+                "No workspace changes are pending. Add, edit, delete, or import a timing first."
+                    .to_string();
+            return None;
+        }
+        Some(connector)
+    }
+
     pub(crate) fn export_selected_monitor(&mut self) {
+        self.export_selected_monitor_to_dir(None);
+    }
+
+    pub(crate) fn export_selected_monitor_to_dir(&mut self, output_dir: Option<PathBuf>) {
         if self.selected_monitor().is_none() {
             self.status = "No monitor selected.".to_string();
             return;
@@ -1013,6 +1041,7 @@ impl AppState {
             self.import_dialog = None;
             self.export_confirm_dialog = None;
             self.export_dialog = None;
+            self.pending_export_dir = None;
             self.details_dialog = Some(DetailsDialog::new(
                 "Export Blocked",
                 std::iter::once(
@@ -1025,6 +1054,8 @@ impl AppState {
             self.status = "Export blocked by EDID validation errors.".to_string();
             return;
         }
+
+        self.pending_export_dir = output_dir;
 
         if !issues.is_empty() {
             self.detailed_editor = None;
@@ -1041,13 +1072,19 @@ impl AppState {
     }
 
     pub(crate) fn export_selected_monitor_unchecked(&mut self) {
-        let Some(monitor) = self.selected_monitor() else {
-            self.status = "No monitor selected.".to_string();
-            return;
+        let output_dir = match self.pending_export_dir.take() {
+            Some(dir) => dir,
+            None => match std::env::current_dir() {
+                Ok(dir) => dir,
+                Err(_) => {
+                    self.status = "Could not determine current output directory.".to_string();
+                    return;
+                }
+            },
         };
 
-        let Ok(output_dir) = std::env::current_dir() else {
-            self.status = "Could not determine current output directory.".to_string();
+        let Some(monitor) = self.selected_monitor() else {
+            self.status = "No monitor selected.".to_string();
             return;
         };
 

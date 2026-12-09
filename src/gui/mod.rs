@@ -1,5 +1,7 @@
+mod editors;
 mod shell;
 pub(crate) mod theme;
+pub(crate) mod timing_visuals;
 
 use crate::cli::{LaunchOptions, ThemePreference};
 use crate::models::Monitor;

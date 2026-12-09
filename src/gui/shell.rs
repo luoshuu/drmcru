@@ -1,3 +1,4 @@
+use super::editors::GuiEditorBindings;
 use super::theme;
 use crate::app::editors::{ApplyOutcome, ModalButton, SystemOperation};
 use crate::app::{
@@ -5,6 +6,7 @@ use crate::app::{
 };
 use crate::cli::ThemePreference;
 use crate::discovery;
+use crate::export::custom_edid_file_name;
 use crate::models::{ConnectorStatus, CtaVideoDescriptor, Monitor};
 use crate::workspace::format_location;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -13,6 +15,7 @@ use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ModeTab {
@@ -34,7 +37,8 @@ impl ModeTab {
 }
 
 pub(crate) struct DrmcruShell {
-    state: AppState,
+    pub(crate) state: AppState,
+    pub(crate) editors: GuiEditorBindings,
     active_tab: ModeTab,
     demo_mode: bool,
     theme_preference: ThemePreference,
@@ -55,6 +59,7 @@ impl DrmcruShell {
         focus_handle.focus(window, cx);
         Self {
             state: AppState::new(monitors),
+            editors: GuiEditorBindings::default(),
             active_tab: ModeTab::Detailed,
             demo_mode,
             theme_preference,
@@ -131,6 +136,81 @@ impl DrmcruShell {
         cx.notify();
     }
 
+    fn start_portal_import(&mut self, cx: &mut Context<Self>) {
+        if self.state.selected_monitor().is_none() {
+            self.state.status =
+                "Import failed: no monitor selected; an imported EDID needs a monitor workspace."
+                    .to_string();
+            cx.notify();
+            return;
+        }
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import Raw EDID Binary".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update(cx, |shell, cx| {
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            shell.state.import_edid_from_path(&path);
+                        } else {
+                            shell.state.status = "Import cancelled.".to_string();
+                        }
+                    }
+                    Ok(Ok(None)) => {
+                        shell.state.status = "Import cancelled.".to_string();
+                    }
+                    Ok(Err(_)) | Err(_) => {
+                        // Portal unavailable; fall back to manual path input modal.
+                        shell.state.open_import_dialog();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_portal_export(&mut self, cx: &mut Context<Self>) {
+        let Some(connector) = self.state.preflight_export_connector() else {
+            cx.notify();
+            return;
+        };
+        let default_dir = default_export_dir();
+        let suggested_name = custom_edid_file_name(&connector);
+        let receiver = cx.prompt_for_new_path(&default_dir, Some(&suggested_name));
+        cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update(cx, |shell, cx| {
+                match result {
+                    Ok(Ok(Some(chosen_path))) => {
+                        let dir = chosen_path
+                            .parent()
+                            .filter(|p| !p.as_os_str().is_empty())
+                            .map(PathBuf::from)
+                            .unwrap_or(default_dir);
+                        shell.state.export_selected_monitor_to_dir(Some(dir));
+                    }
+                    Ok(Ok(None)) => {
+                        shell.state.status = "Export cancelled.".to_string();
+                    }
+                    Ok(Err(_)) | Err(_) => {
+                        // Portal unavailable; export directly to the default writable folder.
+                        shell
+                            .state
+                            .export_selected_monitor_to_dir(Some(default_dir));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -185,6 +265,11 @@ impl DrmcruShell {
             "i" => {
                 self.state.focus = self.active_tab.focus_area();
                 self.state.open_selected_details();
+                cx.notify();
+            }
+            "enter" => {
+                self.state.focus = self.active_tab.focus_area();
+                self.state.activate_focused();
                 cx.notify();
             }
             "?" | "f1" => {
@@ -1662,8 +1747,7 @@ impl DrmcruShell {
                                     .label("Import")
                                     .disabled(!has_monitor)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.activate_global_action(GlobalAction::Import);
-                                        cx.notify();
+                                        this.start_portal_import(cx);
                                     })),
                             )
                             .child(
@@ -1672,8 +1756,7 @@ impl DrmcruShell {
                                     .label("Export")
                                     .disabled(!has_monitor)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.activate_global_action(GlobalAction::Export);
-                                        cx.notify();
+                                        this.start_portal_export(cx);
                                     })),
                             )
                             .child(
@@ -1961,6 +2044,19 @@ impl DrmcruShell {
                                 .justify_end()
                                 .gap(px(8.0))
                                 .child(
+                                    Button::new("export-copy-kernel")
+                                        .small()
+                                        .label("Copy Kernel Param")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                kernel_param.clone(),
+                                            ));
+                                            this.state.status =
+                                                "Copied kernel parameter to clipboard.".to_string();
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
                                     Button::new("export-copy-rule")
                                         .small()
                                         .label("Copy Hyprland Rule")
@@ -2073,87 +2169,17 @@ impl DrmcruShell {
             );
         }
 
-        // Editors (Detailed, Standard, VRR, Import) will be replaced by full GPUI editors in Phase 3.
-        if self.state.detailed_editor.is_some()
-            || self.state.standard_editor.is_some()
-            || self.state.vrr_editor.is_some()
-            || self.state.import_dialog.is_some()
-        {
-            let theme = cx.theme();
-            let title = if self.state.detailed_editor.is_some() {
-                "Detailed Resolution Editor (Phase 3)"
-            } else if self.state.standard_editor.is_some() {
-                "Standard Resolution Editor (Phase 3)"
-            } else if self.state.vrr_editor.is_some() {
-                "VRR Range Editor (Phase 3)"
-            } else {
-                "Import EDID (Phase 3)"
-            };
-            let summary = if let Some(editor) = self.state.detailed_editor.as_ref() {
-                editor.derived_text()
-            } else if let Some(editor) = self.state.standard_editor.as_ref() {
-                editor.derived_text()
-            } else if let Some(editor) = self.state.vrr_editor.as_ref() {
-                format!(
-                    "Current range: {}–{} Hz",
-                    editor.inputs[0].buffer, editor.inputs[1].buffer
-                )
-            } else {
-                "Native xdg-desktop-portal file picker will be wired in Phase 3.".to_string()
-            };
-
-            return Some(
-                modal_backdrop(
-                    overlay_bg,
-                    v_flex()
-                        .w(px(560.0))
-                        .p(px(18.0))
-                        .gap(px(12.0))
-                        .rounded(theme.radius_lg)
-                        .bg(theme.popover)
-                        .border_1()
-                        .border_color(theme.border)
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(theme.foreground)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .p(px(10.0))
-                                .rounded(theme.radius)
-                                .bg(theme.background)
-                                .font_family(theme.mono_font_family.clone())
-                                .text_xs()
-                                .text_color(theme.foreground)
-                                .child(summary),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child("Interactive GPUI input controls & live timing diagram are being built in Phase 3. You can also run `drmcru --tui` for full terminal editing."),
-                        )
-                        .child(
-                            h_flex()
-                                .justify_end()
-                                .gap(px(8.0))
-                                .child(
-                                    Button::new("phase3-placeholder-close")
-                                        .primary()
-                                        .small()
-                                        .label("Close")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.state.activate_modal_button(ModalButton::Cancel);
-                                            cx.notify();
-                                        })),
-                                ),
-                        ),
-                )
-                .into_any_element(),
-            );
+        if let Some(modal) = self.render_detailed_editor_modal(cx) {
+            return Some(modal);
+        }
+        if let Some(modal) = self.render_standard_editor_modal(cx) {
+            return Some(modal);
+        }
+        if let Some(modal) = self.render_vrr_editor_modal(cx) {
+            return Some(modal);
+        }
+        if let Some(modal) = self.render_import_dialog_modal(cx) {
+            return Some(modal);
         }
 
         None
@@ -2167,7 +2193,8 @@ impl Focusable for DrmcruShell {
 }
 
 impl Render for DrmcruShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_editor_bindings(window, cx);
         let header = self.render_header(cx);
         let sidebar = self.render_sidebar(cx);
         let main_pane = self.render_main_pane(cx);
@@ -2199,6 +2226,19 @@ impl Render for DrmcruShell {
             )
             .when_some(modal, |this, overlay| this.child(overlay))
     }
+}
+
+fn default_export_dir() -> PathBuf {
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let downloads = home.join("Downloads");
+        if downloads.is_dir() {
+            return downloads;
+        }
+        if home.is_dir() {
+            return home;
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
 fn pill_badge(label: impl Into<SharedString>, bg: Hsla, fg: Hsla) -> impl IntoElement {

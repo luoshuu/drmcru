@@ -649,6 +649,48 @@ impl DetailedResolutionEditor {
         true
     }
 
+    #[cfg(feature = "gui")]
+    pub(crate) fn preset(&self) -> TimingPreset {
+        self.preset
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn set_preset(&mut self, preset: TimingPreset) {
+        self.preset = preset;
+        if self.preset != TimingPreset::Manual {
+            self.apply_preset_to_fields(None);
+        }
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn h_sync_positive(&self) -> bool {
+        self.h_sync_positive
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn v_sync_positive(&self) -> bool {
+        self.v_sync_positive
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn interlaced(&self) -> bool {
+        self.interlaced
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn set_field_text(&mut self, field: EditorField, value: String) {
+        if !field.is_text_field() {
+            return;
+        }
+        let normalized = match field {
+            EditorField::HRate | EditorField::Refresh => value.replace(',', "."),
+            _ => value,
+        };
+        self.active_field = field;
+        self.input_mut(field).set(normalized);
+        self.after_text_edit(field);
+    }
+
     pub(crate) fn cycle_preset(&mut self, delta: isize) {
         self.preset = self.preset.cycle(delta);
         if self.preset != TimingPreset::Manual {
@@ -1103,6 +1145,16 @@ impl StandardResolutionEditor {
 
     pub(crate) fn delete(&mut self) {
         self.active_input_mut().delete();
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn set_field_text(&mut self, field: EditorField, value: String) {
+        match field {
+            EditorField::Width => self.width.set(value),
+            EditorField::Height => self.height.set(value),
+            EditorField::Refresh => self.refresh.set(value),
+            _ => {}
+        }
     }
 
     pub(crate) fn insert_char(&mut self, value: char) {
