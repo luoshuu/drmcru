@@ -228,13 +228,14 @@ impl App {
                     timing.width,
                     timing.height,
                     f64::from(timing.refresh_hz),
-                    false,
+                    timing.interlaced,
                 );
                 let text = format!(
-                    "{} {}x{} @ {} Hz{}",
+                    "{} {}x{}{} @ {} Hz{}",
                     if selected { ">" } else { " " },
                     timing.width,
                     timing.height,
+                    if timing.interlaced { "i" } else { "" },
                     timing.refresh_hz,
                     provenance_suffix(provenance, key)
                 );

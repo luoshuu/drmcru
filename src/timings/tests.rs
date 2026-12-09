@@ -729,6 +729,28 @@ fn vertical_total_keeps_pixel_clock_and_needs_a_timing() {
 }
 
 #[test]
+fn vertical_total_rescales_a_non_round_pixel_clock() {
+    let mut current = current_1080p();
+    current.pixel_clock_khz = 148_350;
+    let timing = timing_for_preset(
+        TimingPreset::VerticalTotal,
+        request(1920, 1080, 30.0, false),
+        Some(&current),
+    )
+    .unwrap();
+    assert_eq!(timing.h_total(), current.h_total());
+    // 148.35 MHz / 2200 / 30 Hz = 2247.7 lines, rounded down; the clock is
+    // then recomputed (30 * 2200 * 2247 = 148.302 MHz) and rounded up to the
+    // 10 kHz EDID step, so it no longer equals the original 148.35 MHz.
+    assert_eq!(timing.v_total(), 2247);
+    assert_eq!(timing.pixel_clock_khz, 148_310);
+    let refresh = f64::from(timing.pixel_clock_khz) * 1000.0
+        / f64::from(timing.h_total())
+        / f64::from(timing.v_total());
+    assert!(refresh >= 30.0, "{refresh}");
+}
+
+#[test]
 fn extreme_requests_fail_or_validate_without_overflow() {
     for preset in TimingPreset::ALL.into_iter().skip(1) {
         for (width, height) in [(1, 1), (u16::MAX, u16::MAX), (u16::MAX, 1), (1, u16::MAX)] {

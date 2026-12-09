@@ -392,7 +392,7 @@ impl App {
                         timing.width,
                         timing.height,
                         f64::from(timing.refresh_hz),
-                        false,
+                        timing.interlaced,
                     ),
                     format!("Established row {}", index + 1),
                 );
