@@ -1383,6 +1383,10 @@ mod tests {
             "Long",
             vec![long.clone(), "last line".to_string()],
         ));
+        app.apply_confirm_dialog = Some(state::ApplyConfirmDialog::new(
+            SystemOperation::Install,
+            vec![long.clone(), "last line".to_string()],
+        ));
         app.apply_result_dialog = Some(state::ApplyResultDialog::new(
             SystemOperation::Install,
             state::ApplyOutcome::Failed,
@@ -1397,6 +1401,15 @@ mod tests {
         // Two logical lines, but the first wraps over many rendered rows.
         assert!(details.scroll > 1, "{}", details.scroll);
         assert_eq!(Some(details.scroll), details.max_scroll);
+        details.scroll_to_top();
+        assert_eq!(details.scroll, 0);
+        details.scroll_to_bottom();
+        assert_eq!(Some(details.scroll), details.max_scroll);
+
+        let confirm = app.apply_confirm_dialog.as_mut().unwrap();
+        confirm.scroll_by(10_000);
+        assert!(confirm.scroll > 1, "{}", confirm.scroll);
+        assert_eq!(Some(confirm.scroll), confirm.max_scroll);
 
         let result = app.apply_result_dialog.as_mut().unwrap();
         result.scroll_by(10_000);

@@ -26,7 +26,8 @@ for config in "$TEST_ROOT/mkinitcpio.conf.d/"*.conf; do source "$config"; done
 for file in "${FILES[@]}"; do
     if [[ "$file" == "$TEST_ROOT/firmware-root/"* ]]; then
         relative="${file#"$TEST_ROOT/firmware-root/"}"
-        mkdir -p "$payload/usr/lib/firmware/${relative%/*}"
+        mkdir -p "$payload/usr/lib/firmware"
+        [[ "$relative" != */* ]] || mkdir -p "$payload/usr/lib/firmware/${relative%/*}"
         cp -- "$file" "$payload/usr/lib/firmware/$relative"
     fi
 done

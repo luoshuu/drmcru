@@ -438,7 +438,7 @@ for key in "${KEYS[@]}"; do
         [ -f "$FIRMWARE_ROOT/$file" ] || die "Referenced EDID firmware is missing: $file"
         # Images are checked against this snapshot, not the mutable installed copy.
         if [ ! -f "$TX/firmware/$file" ]; then
-            mkdir -p -- "$TX/firmware/${file%/*}"
+            [[ "$file" != */* ]] || mkdir -p -- "$TX/firmware/${file%/*}"
             cp -- "$FIRMWARE_ROOT/$file" "$TX/firmware/$file"
             if [ "$OPERATION" = add ] && [ "$file" = "edid/$EDID_NAME" ]; then
                 cmp -s -- "$TX/edid.bin" "$TX/firmware/$file" || die "Installed EDID firmware differs from the authorized file"

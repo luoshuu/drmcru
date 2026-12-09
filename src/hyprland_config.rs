@@ -1364,9 +1364,10 @@ mod tests {
     }
 
     #[test]
-    fn malformed_legacy_rules_with_empty_fields_are_rejected() {
+    fn legacy_rules_with_empty_required_or_wildcard_connector_fields_are_skipped() {
         for value in [
             "DP-1,,1920x1080@60,auto,1",
+            // Empty connector is a Hyprland wildcard fallback rule, not connector-specific.
             ",1920x1080@60,auto,1",
             "DP-1,1920x1080@60,,1",
             "DP-1",

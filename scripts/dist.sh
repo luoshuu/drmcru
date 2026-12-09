@@ -16,7 +16,11 @@ mkdir -p "$dist_dir"
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test --locked
-cargo deny check
+if command -v cargo-deny >/dev/null 2>&1; then
+    cargo deny check
+else
+    echo "Skipping cargo-deny (not installed); CI runs the dependency audit." >&2
+fi
 cargo package --allow-dirty --no-verify --offline
 cargo build --release --locked --target "$target_triple"
 

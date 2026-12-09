@@ -1124,7 +1124,7 @@ impl App {
             SystemOperation::Update => ("Update EDID", "Updating custom EDID"),
             SystemOperation::Uninstall => ("Uninstall EDID", "Uninstalling custom EDID"),
         };
-        let area = centered_rect(frame.area(), 60, 7);
+        let area = centered_rect(frame.area(), 60, 9);
         frame.render_widget(Clear, area);
         frame.render_widget(
             Block::default()
@@ -1211,10 +1211,18 @@ impl App {
                 .collect::<Vec<_>>()
                 .join("\n");
 
+        let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
+        let max_scroll = paragraph
+            .line_count(body.width)
+            .saturating_sub(usize::from(body.height.max(1)));
+        let scroll = dialog.scroll.min(max_scroll);
+        if let Some(open) = self.apply_confirm_dialog.as_mut() {
+            open.max_scroll = Some(max_scroll);
+            open.scroll = open.scroll.min(max_scroll);
+        }
+
         frame.render_widget(
-            Paragraph::new(text)
-                .scroll((dialog.scroll.min(u16::MAX as usize) as u16, 0))
-                .wrap(Wrap { trim: false }),
+            paragraph.scroll((scroll.min(usize::from(u16::MAX)) as u16, 0)),
             body,
         );
 

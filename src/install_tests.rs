@@ -649,6 +649,21 @@ fn hooks_that_replace_firmware_are_rejected_and_rolled_back() {
 }
 
 #[test]
+fn root_level_firmware_path_without_subdirectory_snapshots_cleanly() {
+    let fixture = ScriptFixture::new();
+    fs::write(fixture.dir.join("firmware-root/custom.bin"), b"other-edid").unwrap();
+    fs::write(
+        fixture.dir.join("kernel-cmdline"),
+        "root=UUID=test drm.edid_firmware=HDMI-A-1:custom.bin quiet",
+    )
+    .unwrap();
+    success(&fixture.run(false));
+    let menu = fs::read_to_string(fixture.dir.join("limine.conf")).unwrap();
+    assert!(menu.contains("HDMI-A-1:custom.bin"), "{menu}");
+    assert!(menu.contains("DP-1:edid/drmcru_custom_DP-1.bin"), "{menu}");
+}
+
+#[test]
 fn rollback_removes_a_non_empty_directory_that_replaced_a_file() {
     let fixture = ScriptFixture::new();
     let before = fixture.boot();

@@ -31,7 +31,13 @@ pub fn discover_monitors() -> Result<Vec<Monitor>, DiscoveryError> {
 }
 
 pub fn discover_monitors_from(sysfs_drm_root: &Path) -> Result<Vec<Monitor>, DiscoveryError> {
-    let hypr_monitors = hyprland_monitors()?;
+    let hypr_monitors = match hyprland_monitors() {
+        Ok(monitors) => monitors,
+        Err(error) => {
+            eprintln!("Warning: {error}; continuing with DRM-only monitor discovery.");
+            Vec::new()
+        }
+    };
     let hypr_by_name = hypr_monitors
         .into_iter()
         .map(|monitor| (monitor.name.clone(), monitor))
