@@ -19,10 +19,12 @@ This release has been tested on:
 - Hyprland 0.56.0 with NVIDIA DRM
 - external DisplayPort and internal eDP discovery
 - Limine with `limine-mkinitcpio`
+- Omarchy's systemd-boot (`omarchy-boot-rebuild`)
 
 Exported EDIDs can be installed manually on other setups. Automatic
-Install/Update/Uninstall requires Limine entry-tool with its `limine-mkinitcpio`
-integration and a boot partition mounted at `/boot`.
+Install/Update/Uninstall requires either Limine entry-tool with its
+`limine-mkinitcpio` integration and a boot partition mounted at `/boot`, or an
+Omarchy machine that boots through systemd-boot.
 
 ## Install
 
@@ -49,9 +51,10 @@ The TUI and manual Export work on Linux systems that expose connectors through
 `/sys/class/drm`. Hyprland is optional, but `hyprctl` is required for live mode
 discovery, switching, and verification.
 
-Automatic Install/Update/Uninstall requires `pkexec`, Limine entry-tool,
-`limine-mkinitcpio`, mkinitcpio, and binutils (`objcopy`). Custom preset-only
-systems can use Export.
+Automatic Install/Update/Uninstall requires `pkexec` and mkinitcpio, plus
+either Limine entry-tool, `limine-mkinitcpio` and binutils (`objcopy`), or
+Omarchy's systemd-boot tooling. drmcru asks `omarchy-boot-backend` which boot
+loader the machine starts. Custom preset-only systems can use Export.
 
 Run `drmcru` as your normal desktop user, not with `sudo`. It requests only the
 privileged Apply/Uninstall step through `pkexec`; running the whole TUI as root
@@ -167,6 +170,21 @@ files and overrides for other monitors. Install/Update migrates this monitor's
 legacy entry from `/etc/mkinitcpio.conf` when present. Uninstall removes its entry
 and deletes the drmcru drop-in when no overrides remain.
 
+On Omarchy's systemd-boot, Install/Update modifies:
+
+- `/lib/firmware/edid/<name>.bin`
+- `/etc/mkinitcpio.conf.d/20-drmcru.conf`
+- `/etc/cmdline.d/drmcru-edid.conf` (one `drm.edid_firmware=` for every monitor)
+
+It then runs `omarchy-boot-rebuild` and checks every current boot image in
+Omarchy's boot store: each must have been built with the expected command line
+and carry the exact firmware in its initramfs, and `omarchy-boot-sync verify`
+must pass. A failure restores the files and rebuilds the images again. Another
+command-line source that sets `drm.edid_firmware=` is refused, since the kernel
+honours only one. When Omarchy moves a Limine machine to systemd-boot, it copies
+drmcru's Limine parameters into this drop-in, and drmcru takes it over from there;
+the old `/etc/limine-entry-tool.d/drmcru-edid.conf` is left alone.
+
 Automatic Apply uses mkinitcpio's default configuration and drop-ins, building
 each image directly rather than relying on the rebuild wrapper's exit status.
 Custom UKI options that can override the verified output or command line are
@@ -181,6 +199,11 @@ The Limine menu retains a **drmcru recovery (before last change)** entry with
 copies of the previous kernel and images. Select it if the new override prevents
 normal startup. It represents the state before the most recent successful Apply
 or Uninstall, rather than a guaranteed known-good configuration.
+
+On Omarchy's systemd-boot there is no drmcru recovery entry. Each snapshot
+entry in the boot menu boots that snapshot with the boot image it was taken
+with, so one taken before the change starts without the new override (and with
+that snapshot's root filesystem).
 
 If the graphical session is unusable, you can also boot once without the
 `drm.edid_firmware=...` parameter using the Limine entry editor or another boot

@@ -146,76 +146,19 @@ else : > "$target"; fi
         plan.connector = connector.into();
         plan.edid_file_name = format!("drmcru_custom_{connector}.bin");
         plan.edid_source = self.dir.join("source.bin");
-        let mut script = if uninstall {
-            build_uninstall_script(&UninstallPlan {
-                connector: plan.connector,
-                edid_file_name: plan.edid_file_name,
-                kernel_parameter: plan.kernel_parameter,
-            })
+        let script = if uninstall {
+            build_uninstall_script(
+                &UninstallPlan {
+                    connector: plan.connector,
+                    edid_file_name: plan.edid_file_name,
+                    kernel_parameter: plan.kernel_parameter,
+                },
+                BootBackend::Limine,
+            )
         } else {
             build_install_script(&plan)
         };
-        for (variable, original, relative) in [
-            ("MKINITCPIO_BIN", "/usr/bin/mkinitcpio", "bin/mkinitcpio"),
-            ("LSINITCPIO_BIN", "/usr/bin/lsinitcpio", "bin/lsinitcpio"),
-            (
-                "ENTRY_TOOL_BIN",
-                "/usr/bin/limine-entry-tool",
-                "bin/limine-entry-tool",
-            ),
-            ("OBJCOPY_BIN", "/usr/bin/objcopy", "bin/objcopy"),
-            ("FIRMWARE_ROOT", "/lib/firmware", "firmware-root"),
-            ("BOOT_ROOT", "/boot", "boot"),
-            ("MKINIT", "/etc/mkinitcpio.conf", "mkinitcpio.conf"),
-            (
-                "LIMINE_DROPIN_DIR",
-                "/etc/limine-entry-tool.d",
-                "entry-tool",
-            ),
-            (
-                "LIMINE_CONFIG",
-                "/etc/limine-entry-tool.conf",
-                "entry-base.conf",
-            ),
-            (
-                "LIMINE_DEFAULT_CONFIG",
-                "/etc/default/limine",
-                "default.conf",
-            ),
-            (
-                "LIMINE_VENDOR_DIR",
-                "/usr/share/limine-entry-tool.d",
-                "vendor",
-            ),
-            (
-                "LIMINE_FUNCTIONS",
-                "/usr/lib/limine/limine-common-functions",
-                "common-functions",
-            ),
-            ("BOOT_HOOKS", "/etc/boot/hooks", "hooks"),
-            (
-                "BOOT_LOCK",
-                "/run/lock/boot-partition.lock",
-                "locks/boot.lock",
-            ),
-            (
-                "PACKAGE_LOCK",
-                "/var/lib/pacman/db.lck",
-                "locks/package.lock",
-            ),
-            ("TRANSACTION_ROOT", "/var/tmp", "tmp"),
-            ("MODULES_ROOT", "/usr/lib/modules", "modules"),
-            ("MACHINE_ID_FILE", "/etc/machine-id", "machine-id"),
-            ("DRM_ROOT", "/sys/class/drm", "drm"),
-        ] {
-            script = script.replace(
-                &format!("{variable}=\"{original}\""),
-                &format!(
-                    "{variable}={}",
-                    shell_quote(&self.dir.join(relative).display().to_string())
-                ),
-            );
-        }
+        let script = localize_limine_script(script, &self.dir);
         Command::new("bash")
             .args(["-c", &script])
             .env("TEST_ROOT", &self.dir)
@@ -263,6 +206,76 @@ impl Drop for ScriptFixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+/// Point a generated Limine script's system paths into a fixture.
+fn localize_limine_script(mut script: String, dir: &Path) -> String {
+    for (variable, original, relative) in [
+        ("MKINITCPIO_BIN", "/usr/bin/mkinitcpio", "bin/mkinitcpio"),
+        ("LSINITCPIO_BIN", "/usr/bin/lsinitcpio", "bin/lsinitcpio"),
+        (
+            "ENTRY_TOOL_BIN",
+            "/usr/bin/limine-entry-tool",
+            "bin/limine-entry-tool",
+        ),
+        ("OBJCOPY_BIN", "/usr/bin/objcopy", "bin/objcopy"),
+        ("FIRMWARE_ROOT", "/lib/firmware", "firmware-root"),
+        ("BOOT_ROOT", "/boot", "boot"),
+        ("MKINIT", "/etc/mkinitcpio.conf", "mkinitcpio.conf"),
+        (
+            "LIMINE_DROPIN_DIR",
+            "/etc/limine-entry-tool.d",
+            "entry-tool",
+        ),
+        (
+            "LIMINE_CONFIG",
+            "/etc/limine-entry-tool.conf",
+            "entry-base.conf",
+        ),
+        (
+            "LIMINE_DEFAULT_CONFIG",
+            "/etc/default/limine",
+            "default.conf",
+        ),
+        (
+            "LIMINE_VENDOR_DIR",
+            "/usr/share/limine-entry-tool.d",
+            "vendor",
+        ),
+        (
+            "LIMINE_FUNCTIONS",
+            "/usr/lib/limine/limine-common-functions",
+            "common-functions",
+        ),
+        ("BOOT_HOOKS", "/etc/boot/hooks", "hooks"),
+        (
+            "BOOT_LOCK",
+            "/run/lock/boot-partition.lock",
+            "locks/boot.lock",
+        ),
+        (
+            "PACKAGE_LOCK",
+            "/var/lib/pacman/db.lck",
+            "locks/package.lock",
+        ),
+        ("TRANSACTION_ROOT", "/var/tmp", "tmp"),
+        ("MODULES_ROOT", "/usr/lib/modules", "modules"),
+        ("MACHINE_ID_FILE", "/etc/machine-id", "machine-id"),
+        ("DRM_ROOT", "/sys/class/drm", "drm"),
+        (
+            "OMARCHY_BOOT_BACKEND_BIN",
+            "/usr/bin/omarchy-boot-backend",
+            "bin/omarchy-boot-backend",
+        ),
+    ] {
+        script = script.replace(
+            &format!("{variable}=\"{original}\""),
+            &format!(
+                "{variable}={}",
+                shell_quote(&dir.join(relative).display().to_string())
+            ),
+        );
+    }
+    script
 }
 fn success(output: &std::process::Output) {
     assert!(
@@ -921,6 +934,7 @@ fn system_support_defers_protected_limine_config_to_privileged_installer() {
     assert!(warnings.is_empty());
 
     let report = SystemSupportReport {
+        backend: BootBackend::Limine,
         pkexec_available: true,
         mkinitcpio_available: true,
         mkinitcpio_conf_present: true,
@@ -929,6 +943,7 @@ fn system_support_defers_protected_limine_config_to_privileged_installer() {
         limine_conf_present: result.0,
         limine_has_cmdline: result.1,
         limine_validation_deferred: result.2,
+        omarchy_boot_tools_available: false,
         read_warnings: warnings,
     };
     assert!(report.is_supported());
@@ -992,7 +1007,10 @@ fn mapping_detection_handles_consolidated_kernel_parameter() {
 #[test]
 fn generated_privileged_scripts_are_bash_parseable() {
     assert_bash_n(&build_install_script(&sample_plan()));
-    assert_bash_n(&build_uninstall_script(&sample_uninstall_plan()));
+    assert_bash_n(&build_uninstall_script(
+        &sample_uninstall_plan(),
+        BootBackend::Limine,
+    ));
 }
 
 fn assert_bash_n(script: &str) {
@@ -1018,7 +1036,7 @@ fn assert_bash_n(script: &str) {
 
 #[test]
 fn uninstall_preview_has_all_targets() {
-    let preview = UninstallPreview::from_plan(&sample_uninstall_plan());
+    let preview = UninstallPreview::from_plan(&sample_uninstall_plan(), BootBackend::Limine);
     let lines = preview.summary_lines();
     assert_eq!(lines.len(), 10);
     assert!(lines[0].contains("DP-1"));
@@ -1191,7 +1209,7 @@ fn firmware_comparison_detects_different_live_edid() {
 
 #[test]
 fn preview_summary_has_all_targets() {
-    let preview = InstallPreview::from_plan(&sample_plan());
+    let preview = InstallPreview::from_plan(&sample_plan(), BootBackend::Limine);
     let lines = preview.summary_lines();
     assert_eq!(lines.len(), 10);
     assert!(lines[0].contains("DP-1"));
@@ -1365,68 +1383,8 @@ fn edid_source_symlinks_and_hash_mismatches_are_rejected() {
     let fixture = ScriptFixture::new();
     let mut plan = sample_plan();
     plan.edid_source = fixture.dir.join("source.bin");
-    let mut script = build_install_script_with_sha256(&plan, &"0".repeat(64));
-    for (variable, original, relative) in [
-        ("MKINITCPIO_BIN", "/usr/bin/mkinitcpio", "bin/mkinitcpio"),
-        ("LSINITCPIO_BIN", "/usr/bin/lsinitcpio", "bin/lsinitcpio"),
-        (
-            "ENTRY_TOOL_BIN",
-            "/usr/bin/limine-entry-tool",
-            "bin/limine-entry-tool",
-        ),
-        ("OBJCOPY_BIN", "/usr/bin/objcopy", "bin/objcopy"),
-        ("FIRMWARE_ROOT", "/lib/firmware", "firmware-root"),
-        ("BOOT_ROOT", "/boot", "boot"),
-        ("MKINIT", "/etc/mkinitcpio.conf", "mkinitcpio.conf"),
-        (
-            "LIMINE_DROPIN_DIR",
-            "/etc/limine-entry-tool.d",
-            "entry-tool",
-        ),
-        (
-            "LIMINE_CONFIG",
-            "/etc/limine-entry-tool.conf",
-            "entry-base.conf",
-        ),
-        (
-            "LIMINE_DEFAULT_CONFIG",
-            "/etc/default/limine",
-            "default.conf",
-        ),
-        (
-            "LIMINE_VENDOR_DIR",
-            "/usr/share/limine-entry-tool.d",
-            "vendor",
-        ),
-        (
-            "LIMINE_FUNCTIONS",
-            "/usr/lib/limine/limine-common-functions",
-            "common-functions",
-        ),
-        ("BOOT_HOOKS", "/etc/boot/hooks", "hooks"),
-        (
-            "BOOT_LOCK",
-            "/run/lock/boot-partition.lock",
-            "locks/boot.lock",
-        ),
-        (
-            "PACKAGE_LOCK",
-            "/var/lib/pacman/db.lck",
-            "locks/package.lock",
-        ),
-        ("TRANSACTION_ROOT", "/var/tmp", "tmp"),
-        ("MODULES_ROOT", "/usr/lib/modules", "modules"),
-        ("MACHINE_ID_FILE", "/etc/machine-id", "machine-id"),
-        ("DRM_ROOT", "/sys/class/drm", "drm"),
-    ] {
-        script = script.replace(
-            &format!("{variable}=\"{original}\""),
-            &format!(
-                "{variable}={}",
-                shell_quote(&fixture.dir.join(relative).display().to_string())
-            ),
-        );
-    }
+    let script = build_install_script_with_sha256(&plan, BootBackend::Limine, &"0".repeat(64));
+    let script = localize_limine_script(script, &fixture.dir);
     let output = Command::new("bash")
         .args(["-c", &script])
         .env("TEST_ROOT", &fixture.dir)
@@ -1579,6 +1537,7 @@ fn protected_limine_config_defers_override_verification_cleanly() {
     assert!(warnings.is_empty());
 
     let status = InstalledOverrideStatus {
+        backend: BootBackend::Limine,
         connector: "DP-1".to_string(),
         edid_file_name: "drmcru_custom_DP-1.bin".to_string(),
         kernel_parameter: "drm.edid_firmware=DP-1:edid/drmcru_custom_DP-1.bin".to_string(),
@@ -1588,6 +1547,7 @@ fn protected_limine_config_defers_override_verification_cleanly() {
         bootloader_references_kernel_parameter: false,
         bootloader_validation_deferred: true,
         limine_entry_tool_references_kernel_parameter: true,
+        cmdline_dropin_references_kernel_parameter: false,
         bootloader_cmdline_entries: 0,
         bootloader_cmdline_entries_with_kernel_parameter: 0,
         active_kernel_references_kernel_parameter: false,
@@ -1629,4 +1589,26 @@ fn sha256_and_staged_edid_file_work() {
     assert_eq!(mode, 0o600);
     assert_eq!(fs::read(&staged).unwrap(), b"edid-bytes");
     fs::remove_file(&staged).unwrap();
+}
+
+#[test]
+fn limine_transaction_refuses_machines_omarchy_moved_to_systemd_boot() {
+    let fixture = ScriptFixture::new();
+    fixture.command("omarchy-boot-backend", "printf 'systemd-boot\\n'");
+    let before = fixture.boot();
+    let output = fixture.run(false);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("would not reach the next boot"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fixture.boot(), before);
+    assert!(!fixture.firmware().exists());
+    assert!(!fixture.dir.join("entry-tool/drmcru-edid.conf").exists());
+
+    // Omarchy still on Limine: the transaction proceeds.
+    let fixture = ScriptFixture::new();
+    fixture.command("omarchy-boot-backend", "printf 'limine\\n'");
+    success(&fixture.run(false));
 }
