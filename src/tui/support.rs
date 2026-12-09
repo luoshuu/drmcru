@@ -53,18 +53,53 @@ pub(super) fn focus_style(focused: bool) -> Style {
     }
 }
 
-pub(super) fn wrap_index(current: usize, len: usize, delta: isize) -> usize {
-    if len == 0 {
-        return 0;
-    }
-    (current as isize + delta).rem_euclid(len as isize) as usize
-}
-
 pub(super) fn rect_contains(rect: Rect, x: u16, y: u16) -> bool {
     x >= rect.x
         && x < rect.x.saturating_add(rect.width)
         && y >= rect.y
         && y < rect.y.saturating_add(rect.height)
+}
+
+pub(super) fn column_to_char_offset(column: u16, rect: Rect, left_padding: usize) -> usize {
+    usize::from(column.saturating_sub(rect.x)).saturating_sub(left_padding)
+}
+
+pub(super) fn keep_selected_visible(
+    selected: Option<usize>,
+    scroll: &mut usize,
+    len: usize,
+    viewport_height: u16,
+) {
+    let viewport = usize::from(viewport_height).max(1);
+    if len <= viewport {
+        *scroll = 0;
+        return;
+    }
+
+    let max_scroll = len.saturating_sub(viewport);
+    *scroll = (*scroll).min(max_scroll);
+
+    let Some(selected) = selected else {
+        return;
+    };
+    if selected < *scroll {
+        *scroll = selected;
+    } else if selected >= *scroll + viewport {
+        *scroll = selected.saturating_add(1).saturating_sub(viewport);
+    }
+}
+
+pub(super) fn scroll_title(label: &str, scroll: usize, len: usize, viewport_height: u16) -> String {
+    let viewport = usize::from(viewport_height).max(1);
+    if len <= viewport || len == 0 {
+        return label.to_string();
+    }
+
+    let start = scroll.saturating_add(1).min(len);
+    let end = (scroll + viewport).min(len);
+    let up = if scroll > 0 { "↑" } else { " " };
+    let down = if end < len { "↓" } else { " " };
+    format!("{label} {up}{down} {start}-{end}/{len}")
 }
 
 pub(super) struct TerminalSession {
