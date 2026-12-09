@@ -411,10 +411,10 @@ fn other_edid_parameters_and_foreign_settings_are_refused_before_changes() {
 }
 
 #[test]
-fn a_boot_loader_switch_in_progress_is_refused() {
+fn a_machine_omarchy_starts_with_limine_is_refused() {
     let fixture = Fixture::new();
-    let output = fixture.run_env(false, "DP-1", &[("TEST_BACKEND", "limine\nsystemd-boot")]);
-    failure(&output, "finish the boot loader switch first");
+    let output = fixture.run_env(false, "DP-1", &[("TEST_BACKEND", "limine")]);
+    failure(&output, "does not start this machine with systemd-boot");
     assert!(!fixture.firmware("DP-1").exists());
 }
 
@@ -456,10 +456,6 @@ fn omarchy_backend_output_is_classified() {
         parse_boot_backend("systemd-boot\n"),
         BootBackend::OmarchySystemdBoot
     );
-    assert_eq!(
-        parse_boot_backend("limine\nsystemd-boot\n"),
-        BootBackend::OmarchySwitching
-    );
     assert_eq!(parse_boot_backend("limine\n"), BootBackend::Limine);
     assert_eq!(parse_boot_backend("none\n"), BootBackend::Limine);
 }
@@ -489,14 +485,9 @@ fn systemd_boot_support_needs_omarchy_tools_but_not_limine() {
 
     let missing = SystemSupportReport {
         omarchy_boot_tools_available: false,
-        ..report.clone()
-    };
-    assert!(!missing.is_supported());
-    let switching = SystemSupportReport {
-        backend: BootBackend::OmarchySwitching,
         ..report
     };
-    assert!(switching.blocking_issues()[0].contains("finish the switch"));
+    assert!(!missing.is_supported());
 }
 
 #[test]

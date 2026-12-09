@@ -1593,21 +1593,20 @@ fn sha256_and_staged_edid_file_work() {
 
 #[test]
 fn limine_transaction_refuses_machines_omarchy_moved_to_systemd_boot() {
-    for managed in ["systemd-boot", "limine\\nsystemd-boot"] {
-        let fixture = ScriptFixture::new();
-        fixture.command("omarchy-boot-backend", &format!("printf '{managed}\\n'"));
-        let before = fixture.boot();
-        let output = fixture.run(false);
-        assert!(!output.status.success());
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("would not reach the next boot"),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(fixture.boot(), before);
-        assert!(!fixture.firmware().exists());
-        assert!(!fixture.dir.join("entry-tool/drmcru-edid.conf").exists());
-    }
+    let fixture = ScriptFixture::new();
+    fixture.command("omarchy-boot-backend", "printf 'systemd-boot\\n'");
+    let before = fixture.boot();
+    let output = fixture.run(false);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("would not reach the next boot"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fixture.boot(), before);
+    assert!(!fixture.firmware().exists());
+    assert!(!fixture.dir.join("entry-tool/drmcru-edid.conf").exists());
+
     // Omarchy still on Limine: the transaction proceeds.
     let fixture = ScriptFixture::new();
     fixture.command("omarchy-boot-backend", "printf 'limine\\n'");

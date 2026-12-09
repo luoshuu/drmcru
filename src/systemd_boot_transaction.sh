@@ -77,8 +77,8 @@ done
 for tool in "$LSINITCPIO_BIN" "$BOOT_BACKEND_BIN" "$BOOT_SYNC_BIN" "$BOOT_REBUILD_BIN"; do
     [ -x "$tool" ] || die "Verified installation tool is missing: $tool"
 done
-managed="$("$BOOT_BACKEND_BIN" --managed)" || die "Could not ask Omarchy which boot loader it manages"
-[ "$managed" = systemd-boot ] || die "Omarchy is not booting only through systemd-boot (it manages: ${managed//$'\n'/, }); finish the boot loader switch first or use Export"
+backend="$("$BOOT_BACKEND_BIN")" || die "Could not ask Omarchy which boot loader the machine starts"
+[ "$backend" = systemd-boot ] || die "Omarchy does not start this machine with systemd-boot (it reports: $backend)"
 [ -f "$MKINIT" ] && [ ! -L "$MKINIT" ] || die "/etc/mkinitcpio.conf not found or not a regular file"
 [ -d "$BOOT_STORE/current" ] || die "Omarchy's boot store was not found at $BOOT_STORE"
 [ "$OPERATION" != add ] || { [ -f "$EDID_SOURCE" ] && [ ! -L "$EDID_SOURCE" ] && [ -s "$EDID_SOURCE" ]; } || die "EDID source must be a non-empty regular file: $EDID_SOURCE"

@@ -175,8 +175,8 @@ done
 if [ -x "$OMARCHY_BOOT_BACKEND_BIN" ]; then
     # After Omarchy switches to systemd-boot, the Limine files stay behind but
     # no longer reach the next boot.
-    managed="$("$OMARCHY_BOOT_BACKEND_BIN" --managed)" || die "Could not ask Omarchy which boot loader it manages"
-    [[ $'\n'"$managed"$'\n' != *$'\n'systemd-boot$'\n'* ]] || die "Omarchy manages systemd-boot boot images here; Limine settings would not reach the next boot"
+    backend="$("$OMARCHY_BOOT_BACKEND_BIN")" || die "Could not ask Omarchy which boot loader the machine starts"
+    [ "$backend" != systemd-boot ] || die "Omarchy starts this machine with systemd-boot; Limine settings would not reach the next boot"
 fi
 [ -d "$BOOT_ROOT" ] && [ ! -L "$BOOT_ROOT" ] || die "Boot root must be a regular directory"
 [ -f "$MKINIT" ] && [ ! -L "$MKINIT" ] || die "/etc/mkinitcpio.conf not found or not a regular file"

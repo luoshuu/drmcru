@@ -21,8 +21,6 @@ pub enum BootBackend {
     Limine,
     /// systemd-boot, with Omarchy's boot store building the images.
     OmarchySystemdBoot,
-    /// Omarchy is part way through switching boot loaders and keeps both.
-    OmarchySwitching,
 }
 
 impl BootBackend {
@@ -30,18 +28,17 @@ impl BootBackend {
         match self {
             Self::Limine => "Limine",
             Self::OmarchySystemdBoot => "systemd-boot (Omarchy)",
-            Self::OmarchySwitching => "Limine and systemd-boot (Omarchy switch in progress)",
         }
     }
 }
 
-/// Ask Omarchy which boot loaders it keeps boot images for. Machines without
+/// Ask Omarchy which boot loader the firmware starts. Machines without
 /// Omarchy's boot tooling use Limine, the only other supported setup.
 pub fn detect_boot_backend() -> BootBackend {
     if !is_executable_file(Path::new(OMARCHY_BOOT_BACKEND)) {
         return BootBackend::Limine;
     }
-    match Command::new(OMARCHY_BOOT_BACKEND).arg("--managed").output() {
+    match Command::new(OMARCHY_BOOT_BACKEND).output() {
         Ok(output) if output.status.success() => {
             parse_boot_backend(&String::from_utf8_lossy(&output.stdout))
         }
@@ -49,12 +46,11 @@ pub fn detect_boot_backend() -> BootBackend {
     }
 }
 
-fn parse_boot_backend(managed: &str) -> BootBackend {
-    let names = managed.split_whitespace().collect::<Vec<_>>();
-    match names.as_slice() {
-        ["systemd-boot"] => BootBackend::OmarchySystemdBoot,
-        names if names.contains(&"systemd-boot") => BootBackend::OmarchySwitching,
-        _ => BootBackend::Limine,
+fn parse_boot_backend(output: &str) -> BootBackend {
+    if output.trim() == "systemd-boot" {
+        BootBackend::OmarchySystemdBoot
+    } else {
+        BootBackend::Limine
     }
 }
 
@@ -211,7 +207,6 @@ impl SystemSupportReport {
         match self.backend {
             BootBackend::Limine => self.limine_mkinitcpio_available,
             BootBackend::OmarchySystemdBoot => self.omarchy_boot_tools_available,
-            BootBackend::OmarchySwitching => false,
         }
     }
 
@@ -225,14 +220,6 @@ impl SystemSupportReport {
 
     pub fn blocking_issues(&self) -> Vec<String> {
         let mut issues = Vec::new();
-        if self.backend == BootBackend::OmarchySwitching {
-            issues.push(
-                "Omarchy is switching boot loaders and keeps both Limine and systemd-boot images; finish the switch, then apply"
-                    .to_string(),
-            );
-            issues.extend(self.read_warnings.iter().cloned());
-            return issues;
-        }
         if !self.pkexec_available {
             issues.push("pkexec was not found in PATH".to_string());
         }
@@ -331,7 +318,7 @@ impl SystemSupportReport {
         } else {
             std::iter::once(match self.backend {
                 BootBackend::Limine => "Automatic Apply requires Limine entry-tool and its mkinitcpio integration; custom preset-only systems should use Export.",
-                _ => "Automatic Apply requires Omarchy's systemd-boot tooling, or Limine entry-tool with its mkinitcpio integration; other systems should use Export.",
+                BootBackend::OmarchySystemdBoot => "Automatic Apply on systemd-boot requires Omarchy's boot tooling; other systems should use Export.",
             }
             .to_string())
             .chain(
@@ -359,7 +346,7 @@ impl InstalledOverrideStatus {
     pub fn persistent_config_references_kernel_parameter(&self) -> bool {
         match self.backend {
             BootBackend::Limine => self.limine_entry_tool_references_kernel_parameter,
-            _ => self.cmdline_dropin_references_kernel_parameter,
+            BootBackend::OmarchySystemdBoot => self.cmdline_dropin_references_kernel_parameter,
         }
     }
 
@@ -367,7 +354,7 @@ impl InstalledOverrideStatus {
     pub fn persistent_config_label(&self) -> &'static str {
         match self.backend {
             BootBackend::Limine => "entry-tool",
-            _ => "cmdline.d",
+            BootBackend::OmarchySystemdBoot => "cmdline.d",
         }
     }
 
@@ -375,7 +362,7 @@ impl InstalledOverrideStatus {
     pub fn boot_entries_label(&self) -> &'static str {
         match self.backend {
             BootBackend::Limine => "cmdline entries",
-            _ => "boot images",
+            BootBackend::OmarchySystemdBoot => "boot images",
         }
     }
 
@@ -422,7 +409,7 @@ impl UninstallPreview {
     }
 
     pub fn summary_lines(&self) -> Vec<String> {
-        if self.backend != BootBackend::Limine {
+        if self.backend == BootBackend::OmarchySystemdBoot {
             return vec![
                 format!("Connector:  {}", self.connector),
                 format!("Remove:     {}", self.firmware_target),
@@ -477,7 +464,7 @@ impl InstallPreview {
     }
 
     pub fn summary_lines(&self) -> Vec<String> {
-        if self.backend != BootBackend::Limine {
+        if self.backend == BootBackend::OmarchySystemdBoot {
             return vec![
                 format!("Connector:  {}", self.connector),
                 format!(
@@ -558,31 +545,29 @@ pub enum InstallError {
 pub fn inspect_system_support() -> SystemSupportReport {
     match detect_boot_backend() {
         BootBackend::Limine => inspect_limine_support(),
-        backend => inspect_omarchy_systemd_boot_support(backend),
+        BootBackend::OmarchySystemdBoot => inspect_omarchy_systemd_boot_support(),
     }
 }
 
-fn inspect_omarchy_systemd_boot_support(backend: BootBackend) -> SystemSupportReport {
+fn inspect_omarchy_systemd_boot_support() -> SystemSupportReport {
     let mut read_warnings = Vec::new();
     let mkinitcpio_conf_present = path_exists(
         Path::new("/etc/mkinitcpio.conf"),
         "mkinitcpio config",
         &mut read_warnings,
     );
-    if backend == BootBackend::OmarchySystemdBoot {
-        for command in ["lsinitcpio", "pacman", "sha256sum", "realpath"] {
-            if !command_exists(command) {
-                read_warnings.push(format!("{command} is required for verified automatic installation; manual Export remains available"));
-            }
-        }
-        if !Path::new(OMARCHY_BOOT_STORE).join("current").is_dir() {
-            read_warnings.push(format!(
-                "Omarchy's boot store was not found at {OMARCHY_BOOT_STORE}"
-            ));
+    for command in ["lsinitcpio", "pacman", "sha256sum", "realpath"] {
+        if !command_exists(command) {
+            read_warnings.push(format!("{command} is required for verified automatic installation; manual Export remains available"));
         }
     }
+    if !Path::new(OMARCHY_BOOT_STORE).join("current").is_dir() {
+        read_warnings.push(format!(
+            "Omarchy's boot store was not found at {OMARCHY_BOOT_STORE}"
+        ));
+    }
     SystemSupportReport {
-        backend,
+        backend: BootBackend::OmarchySystemdBoot,
         pkexec_available: command_exists("pkexec"),
         mkinitcpio_available: command_exists("mkinitcpio"),
         mkinitcpio_conf_present,
@@ -700,7 +685,7 @@ fn inspect_limine_config_read(
 }
 
 pub fn inspect_installed_override(plan: &UninstallPlan) -> InstalledOverrideStatus {
-    if detect_boot_backend() != BootBackend::Limine {
+    if detect_boot_backend() == BootBackend::OmarchySystemdBoot {
         return inspect_systemd_boot_override_with_paths(
             &plan.connector,
             &plan.edid_file_name,
@@ -1211,8 +1196,7 @@ fn build_override_script(
     let entry_awk = shell_quote(include_str!("limine_entry.awk"));
     let common = include_str!("transaction_common.sh");
     let mkinit_helpers = include_str!("mkinitcpio_dropin.sh");
-    if backend != BootBackend::Limine {
-        // The script itself refuses a machine part way through a switch.
+    if backend == BootBackend::OmarchySystemdBoot {
         let transaction = include_str!("systemd_boot_transaction.sh");
         return format!(
             r##"#!/bin/bash

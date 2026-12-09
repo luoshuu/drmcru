@@ -2008,7 +2008,7 @@ fn append_override_status_lines(
         "{:<20}{}",
         match status.backend {
             install::BootBackend::Limine => "Limine entry-tool:",
-            _ => "cmdline.d drop-in:",
+            install::BootBackend::OmarchySystemdBoot => "cmdline.d drop-in:",
         },
         yes_no(status.persistent_config_references_kernel_parameter())
     ));

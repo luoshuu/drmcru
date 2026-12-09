@@ -54,9 +54,7 @@ discovery, switching, and verification.
 Automatic Install/Update/Uninstall requires `pkexec` and mkinitcpio, plus
 either Limine entry-tool, `limine-mkinitcpio` and binutils (`objcopy`), or
 Omarchy's systemd-boot tooling. drmcru asks `omarchy-boot-backend` which boot
-loader Omarchy manages; while Omarchy is part way through switching loaders,
-automatic Apply waits for the switch to finish. Custom preset-only systems can
-use Export.
+loader the machine starts. Custom preset-only systems can use Export.
 
 Run `drmcru` as your normal desktop user, not with `sudo`. It requests only the
 privileged Apply/Uninstall step through `pkexec`; running the whole TUI as root
