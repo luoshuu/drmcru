@@ -208,9 +208,9 @@ fn apply_monitor_argument_lua(argument: &str) -> Result<String, (i32, String)> {
     };
     let expression = format!(
         "hl.monitor({{ output = {}, mode = {}, position = {}, scale = {} }})",
-        lua_string(connector),
-        lua_string(mode),
-        lua_string(position),
+        hyprland_config::lua_string(connector),
+        hyprland_config::lua_string(mode),
+        hyprland_config::lua_string(position),
         scale
     );
     let output = Command::new("hyprctl")
@@ -223,10 +223,6 @@ fn apply_monitor_argument_lua(argument: &str) -> Result<String, (i32, String)> {
     } else {
         Err((output.status.code().unwrap_or(-1), combined))
     }
-}
-
-fn lua_string(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 fn command_output_text(stdout: &[u8], stderr: &[u8]) -> String {
@@ -263,23 +259,16 @@ where
     F: FnMut() -> Result<Option<RuntimeModeActual>, HyprlandError>,
 {
     let attempts = attempts.max(1);
-    let mut latest = None;
-    let mut successful_read = false;
-    let mut last_error = None;
+    // Only the final read decides the outcome: an earlier mismatch must not be
+    // reported as current once later reads start failing.
+    let mut last = Ok(None);
 
     for attempt in 0..attempts {
-        match read_mode() {
-            Ok(actual) => {
-                successful_read = true;
-                latest = actual;
-                if latest
-                    .as_ref()
-                    .is_some_and(|actual| active_matches_target(actual, target))
-                {
-                    return Ok(latest);
-                }
-            }
-            Err(error) => last_error = Some(error),
+        last = read_mode();
+        if let Ok(Some(actual)) = &last
+            && active_matches_target(actual, target)
+        {
+            return last;
         }
 
         if attempt + 1 < attempts {
@@ -287,13 +276,7 @@ where
         }
     }
 
-    if successful_read {
-        Ok(latest)
-    } else {
-        Err(last_error.unwrap_or_else(|| {
-            HyprlandError::MonitorNotFound("mode verification returned no result".to_string())
-        }))
-    }
+    last
 }
 
 fn live_monitor(connector: &str) -> Result<Option<HyprlandMonitorJson>, HyprlandError> {
@@ -301,12 +284,38 @@ fn live_monitor(connector: &str) -> Result<Option<HyprlandMonitorJson>, Hyprland
         .args(["monitors", "-j"])
         .output()
         .map_err(HyprlandError::Launch)?;
+    find_live_monitor(
+        output.status.success(),
+        output.status.code(),
+        &output.stdout,
+        &output.stderr,
+        connector,
+    )
+}
 
-    if !output.status.success() || output.stdout.is_empty() {
-        return Ok(None);
+/// `Ok(None)` only when hyprctl answered successfully without the connector;
+/// command and JSON failures are reported as such.
+fn find_live_monitor(
+    success: bool,
+    code: Option<i32>,
+    stdout: &[u8],
+    stderr: &[u8],
+    connector: &str,
+) -> Result<Option<HyprlandMonitorJson>, HyprlandError> {
+    if !success {
+        return Err(HyprlandError::CommandFailed {
+            code: code.unwrap_or(-1),
+            output: command_output_text(stdout, stderr),
+        });
+    }
+    if stdout.iter().all(u8::is_ascii_whitespace) {
+        return Err(HyprlandError::CommandFailed {
+            code: code.unwrap_or(0),
+            output: "hyprctl monitors -j returned no output".to_string(),
+        });
     }
 
-    let monitors = serde_json::from_slice::<Vec<HyprlandMonitorJson>>(&output.stdout)
+    let monitors = serde_json::from_slice::<Vec<HyprlandMonitorJson>>(stdout)
         .map_err(HyprlandError::MonitorJson)?;
     Ok(monitors.into_iter().find(|monitor| {
         monitor.name == connector
@@ -463,6 +472,14 @@ fn parse_mode(mode: &str) -> Option<ParsedMode> {
     })
 }
 
+/// Whether a Hyprland `availableModes` entry satisfies a configured mode, using
+/// the same tolerance as runtime mode switching.
+pub(crate) fn available_mode_matches_request(mode: &str, requested: &ModeRequest) -> bool {
+    parse_mode(mode).is_some_and(|parsed| {
+        mode_matches_request(parsed.width, parsed.height, parsed.refresh_hz, requested)
+    })
+}
+
 fn mode_matches_request(width: u32, height: u32, refresh_hz: f64, requested: &ModeRequest) -> bool {
     width == requested.width
         && height == requested.height
@@ -489,6 +506,33 @@ fn format_float(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hyprctl_failures_are_not_reported_as_missing_monitors() {
+        let json = br#"[{"name":"DP-1","width":1920,"height":1080,"refreshRate":60.0}]"#;
+        assert!(matches!(
+            find_live_monitor(false, Some(1), b"", b"no socket", "DP-1"),
+            Err(HyprlandError::CommandFailed { code: 1, .. })
+        ));
+        assert!(matches!(
+            find_live_monitor(true, Some(0), b"\n", b"", "DP-1"),
+            Err(HyprlandError::CommandFailed { .. })
+        ));
+        assert!(matches!(
+            find_live_monitor(true, Some(0), b"not json", b"", "DP-1"),
+            Err(HyprlandError::MonitorJson(_))
+        ));
+        assert!(
+            find_live_monitor(true, Some(0), json, b"", "HDMI-A-1")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            find_live_monitor(true, Some(0), json, b"", "DP-1")
+                .unwrap()
+                .is_some()
+        );
+    }
 
     fn sample_live_monitor() -> HyprlandMonitorJson {
         HyprlandMonitorJson {
@@ -609,6 +653,33 @@ mod tests {
 
         assert_eq!(calls, 3);
         assert!(actual.is_some_and(|actual| actual.width == 1280));
+    }
+
+    #[test]
+    fn mode_polling_reports_a_failed_final_read_instead_of_a_stale_mode() {
+        let target = ParsedMode {
+            width: 1280,
+            height: 1080,
+            refresh_hz: 239.76,
+        };
+        let mut calls = 0;
+        let result = poll_target_mode(&target, 3, Duration::ZERO, || {
+            calls += 1;
+            if calls == 1 {
+                Ok(Some(RuntimeModeActual {
+                    width: 1920,
+                    height: 1080,
+                    refresh_hz: 144.0,
+                }))
+            } else {
+                Err(HyprlandError::CommandFailed {
+                    code: 1,
+                    output: "socket closed".to_string(),
+                })
+            }
+        });
+
+        assert!(matches!(result, Err(HyprlandError::CommandFailed { .. })));
     }
 
     #[test]

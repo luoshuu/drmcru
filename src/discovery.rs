@@ -31,7 +31,7 @@ pub fn discover_monitors() -> Result<Vec<Monitor>, DiscoveryError> {
 }
 
 pub fn discover_monitors_from(sysfs_drm_root: &Path) -> Result<Vec<Monitor>, DiscoveryError> {
-    let hypr_monitors = hyprland_monitors().unwrap_or_default();
+    let hypr_monitors = hyprland_monitors()?;
     let hypr_by_name = hypr_monitors
         .into_iter()
         .map(|monitor| (monitor.name.clone(), monitor))
@@ -170,15 +170,22 @@ fn connector_name_from_sysfs_path(path: &Path) -> Option<String> {
 fn hyprland_monitors() -> Result<Vec<HyprlandMonitor>, DiscoveryError> {
     let output = Command::new("hyprctl").args(["monitors", "-j"]).output();
 
+    // A missing or failing hyprctl means Hyprland is not running here; that is
+    // a supported configuration. A reachable compositor with bad JSON is not.
     let Ok(output) = output else {
         return Ok(Vec::new());
     };
-
-    if !output.status.success() || output.stdout.is_empty() {
+    if !output.status.success() {
         return Ok(Vec::new());
     }
+    parse_hyprland_monitors(&output.stdout)
+}
 
-    let raw = serde_json::from_slice::<Vec<HyprlandMonitorJson>>(&output.stdout)?;
+fn parse_hyprland_monitors(stdout: &[u8]) -> Result<Vec<HyprlandMonitor>, DiscoveryError> {
+    if stdout.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Vec::new());
+    }
+    let raw = serde_json::from_slice::<Vec<HyprlandMonitorJson>>(stdout)?;
     Ok(raw.into_iter().map(HyprlandMonitor::from).collect())
 }
 
@@ -268,6 +275,17 @@ mod tests {
 
         assert!(monitor_sort_rank(&focused) < monitor_sort_rank(&connected));
         assert!(monitor_sort_rank(&connected) < monitor_sort_rank(&disconnected));
+    }
+
+    #[test]
+    fn malformed_hyprland_monitor_json_is_an_error() {
+        assert!(matches!(
+            parse_hyprland_monitors(b"[{\"name\": 1}]"),
+            Err(DiscoveryError::HyprlandJson(_))
+        ));
+        assert!(parse_hyprland_monitors(b"").unwrap().is_empty());
+        let monitors = parse_hyprland_monitors(br#"[{"name": "DP-1"}]"#).unwrap();
+        assert_eq!(monitors[0].name, "DP-1");
     }
 
     #[test]
