@@ -78,7 +78,7 @@ can hide the active Wayland/Hyprland session and create root-owned exports.
 
 ## Build From Source
 
-Rust 1.92 or newer is required.
+Rust 1.95 or newer is required.
 
 Building the default GUI + TUI binary on Linux requires development headers for
 `libxkbcommon`, `libxkbcommon-x11`, `libxcb`, `wayland`, and `fontconfig` (plus a

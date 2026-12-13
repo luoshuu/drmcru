@@ -23,13 +23,13 @@ jobs:
             libwayland-dev \
             libfontconfig1-dev
       - name: Install minimum supported Rust
-        run: rustup toolchain install 1.92.0 --profile minimal
+        run: rustup toolchain install 1.95.0 --profile minimal
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: msrv-1.92.0
-          toolchain: 1.92.0
-      - run: cargo +1.92.0 test --locked
-      - run: cargo +1.92.0 test --no-default-features --features tui --locked
+          prefix-key: msrv-1.95.0
+          toolchain: 1.95.0
+      - run: cargo +1.95.0 test --locked
+      - run: cargo +1.95.0 test --no-default-features --features tui --locked
 
   checks:
     runs-on: ubuntu-22.04
