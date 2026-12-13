@@ -1,11 +1,18 @@
 # drmcru
 
-`drmcru` is a Linux DRM/KMS custom resolution utility.
+`drmcru` is a Linux DRM/KMS custom resolution utility with both a native GPUI
+desktop GUI and a Ratatui terminal interface sharing the same EDID engine.
 
 It edits monitor EDID data, exports patched EDID binaries, and can install those
 overrides on supported systems so the kernel exposes custom modes after reboot.
 Hyprland integration is included for live mode discovery, switching, verification,
 and generated legacy `monitor=...` or Hyprland 0.55+ Lua monitor rules.
+
+When launched as `drmcru`, it opens the GPUI desktop GUI if a Wayland/X11 display
+server and Vulkan driver are available, and automatically falls back to the TUI on
+headless TTYs or over SSH (pass `--tui` or `--gui` to select explicitly). On
+Omarchy systems, the GUI automatically follows the active Omarchy theme and
+Hyprland corner rounding live (or override with `--theme dark|light|auto`).
 
 > `drmcru` is an early preview. EDID overrides affect display initialization;
 > keep a known-good mode or another way to access the system available.
@@ -27,39 +34,55 @@ integration and a boot partition mounted at `/boot`.
 ## Install
 
 On Arch Linux, install [`drmcru-bin`](https://aur.archlinux.org/packages/drmcru-bin)
-from the AUR using an AUR helper of your choice, for example:
+from the AUR using an AUR helper of your choice (includes both the GPUI GUI and
+TUI, plus a `.desktop` launcher entry and icon):
 
 ```sh
 yay -S drmcru-bin
 ```
 
-Download the portable x86-64 binary from the
-[latest release](https://github.com/luoshuu/drmcru/releases/tag/v0.1.7):
+Download the x86-64 glibc binary (GUI + TUI, built on Ubuntu 22.04 / glibc 2.35+)
+from the [latest release](https://github.com/luoshuu/drmcru/releases/tag/v0.2.0):
 
 ```sh
-curl -LO https://github.com/luoshuu/drmcru/releases/download/v0.1.7/drmcru-0.1.7-x86_64-unknown-linux-musl
-curl -LO https://github.com/luoshuu/drmcru/releases/download/v0.1.7/SHA256SUMS
+curl -LO https://github.com/luoshuu/drmcru/releases/download/v0.2.0/drmcru-0.2.0-x86_64-unknown-linux-gnu
+curl -LO https://github.com/luoshuu/drmcru/releases/download/v0.2.0/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
-chmod +x drmcru-0.1.7-x86_64-unknown-linux-musl
-./drmcru-0.1.7-x86_64-unknown-linux-musl doctor
-./drmcru-0.1.7-x86_64-unknown-linux-musl
+chmod +x drmcru-0.2.0-x86_64-unknown-linux-gnu
+./drmcru-0.2.0-x86_64-unknown-linux-gnu doctor
+./drmcru-0.2.0-x86_64-unknown-linux-gnu
 ```
 
-The TUI and manual Export work on Linux systems that expose connectors through
-`/sys/class/drm`. Hyprland is optional, but `hyprctl` is required for live mode
-discovery, switching, and verification.
+For minimal, headless, or recovery environments without Vulkan/Wayland libraries,
+a standalone static musl TUI-only binary is also published on each release:
+
+```sh
+curl -LO https://github.com/luoshuu/drmcru/releases/download/v0.2.0/drmcru-0.2.0-tui-x86_64-unknown-linux-musl
+curl -LO https://github.com/luoshuu/drmcru/releases/download/v0.2.0/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+chmod +x drmcru-0.2.0-tui-x86_64-unknown-linux-musl
+./drmcru-0.2.0-tui-x86_64-unknown-linux-musl
+```
+
+Both interfaces and manual Export work on Linux systems that expose connectors
+through `/sys/class/drm`. Hyprland is optional, but `hyprctl` is required for
+live mode discovery, switching, and verification.
 
 Automatic Install/Update/Uninstall requires `pkexec`, Limine entry-tool,
 `limine-mkinitcpio`, mkinitcpio, and binutils (`objcopy`). Custom preset-only
 systems can use Export.
 
 Run `drmcru` as your normal desktop user, not with `sudo`. It requests only the
-privileged Apply/Uninstall step through `pkexec`; running the whole TUI as root
-can hide the active Hyprland session and create root-owned exports.
+privileged Apply/Uninstall step through `pkexec`; running the whole app as root
+can hide the active Wayland/Hyprland session and create root-owned exports.
 
 ## Build From Source
 
-Rust 1.88 or newer is required.
+Rust 1.92 or newer is required.
+
+Building the default GUI + TUI binary on Linux requires development headers for
+`libxkbcommon`, `libxkbcommon-x11`, `libxcb`, `wayland`, and `fontconfig` (plus a
+Vulkan ICD at runtime for GPU-accelerated rendering).
 
 ```sh
 git clone https://github.com/luoshuu/drmcru.git
@@ -69,12 +92,22 @@ cargo build --release
 ./target/release/drmcru
 ```
 
+To build a lightweight TUI-only binary without GPUI dependencies:
+
+```sh
+cargo build --release --no-default-features --features tui
+```
+
 Useful commands:
 
 ```sh
-cargo run
-cargo run -- demo
-cargo run -- doctor
+cargo run                            # Auto-select GUI, fall back to TUI on TTY/SSH
+cargo run -- --tui                   # Force the Ratatui TUI
+cargo run -- --gui                   # Require the GPUI desktop GUI
+cargo run -- --theme dark            # Theme override: auto, dark, or light
+cargo run -- demo                    # Synthetic displays in GUI (or --tui)
+cargo run -- demo --tui              # Synthetic displays in TUI
+cargo run -- doctor                  # Noninteractive system diagnostics
 cargo run -- --help
 cargo run -- --version
 ```

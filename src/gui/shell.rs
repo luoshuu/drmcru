@@ -11,6 +11,7 @@ use crate::models::{ConnectorStatus, CtaVideoDescriptor, Monitor};
 use crate::workspace::format_location;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -36,6 +37,12 @@ impl ModeTab {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloseGuardModal {
+    UnsavedChanges,
+    ApplyInProgress,
+}
+
 pub(crate) struct DrmcruShell {
     pub(crate) state: AppState,
     pub(crate) editors: GuiEditorBindings,
@@ -43,6 +50,8 @@ pub(crate) struct DrmcruShell {
     demo_mode: bool,
     theme_preference: ThemePreference,
     theme_label: String,
+    close_guard: Option<CloseGuardModal>,
+    allow_immediate_close: bool,
     focus_handle: FocusHandle,
 }
 
@@ -57,6 +66,11 @@ impl DrmcruShell {
     ) -> Self {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |_window, cx| {
+            weak.update(cx, |shell, cx| shell.request_close(cx))
+                .unwrap_or(true)
+        });
         Self {
             state: AppState::new(monitors),
             editors: GuiEditorBindings::default(),
@@ -64,8 +78,33 @@ impl DrmcruShell {
             demo_mode,
             theme_preference,
             theme_label,
+            close_guard: None,
+            allow_immediate_close: false,
             focus_handle,
         }
+    }
+
+    pub(crate) fn request_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.allow_immediate_close {
+            return true;
+        }
+        if self.state.applying_in_progress {
+            self.close_guard = Some(CloseGuardModal::ApplyInProgress);
+            cx.notify();
+            return false;
+        }
+        if !self.state.dirty_monitor_connectors().is_empty() {
+            self.close_guard = Some(CloseGuardModal::UnsavedChanges);
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
+    fn confirm_force_quit(&mut self, cx: &mut Context<Self>) {
+        self.allow_immediate_close = true;
+        self.close_guard = None;
+        cx.quit();
     }
 
     pub(crate) fn theme_preference(&self) -> ThemePreference {
@@ -81,6 +120,9 @@ impl DrmcruShell {
         let was_applying = self.state.applying_in_progress;
         self.state.poll_install_result();
         if was_applying && !self.state.applying_in_progress {
+            if self.close_guard == Some(CloseGuardModal::ApplyInProgress) {
+                self.close_guard = None;
+            }
             cx.notify();
         }
     }
@@ -217,15 +259,23 @@ impl DrmcruShell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.state.applying_in_progress {
-            return;
-        }
-
         let key = event.keystroke.key.as_str();
         let ctrl = event.keystroke.modifiers.control;
 
         if ctrl && matches!(key, "q" | "Q") {
-            cx.quit();
+            if self.request_close(cx) {
+                cx.quit();
+            }
+            return;
+        }
+
+        if key == "escape" && self.close_guard.is_some() {
+            self.close_guard = None;
+            cx.notify();
+            return;
+        }
+
+        if self.close_guard.is_some() || self.state.applying_in_progress {
             return;
         }
 
@@ -1837,6 +1887,88 @@ impl DrmcruShell {
     fn render_modal_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let overlay_bg = cx.theme().overlay;
 
+        if let Some(guard) = self.close_guard {
+            let theme = cx.theme();
+            let (title, body, cancel_label, confirm_label, border_color) = match guard {
+                CloseGuardModal::UnsavedChanges => {
+                    let connectors = self.state.dirty_monitor_connectors();
+                    let list = if connectors.is_empty() {
+                        "the current workspace".to_string()
+                    } else {
+                        connectors.join(", ")
+                    };
+                    (
+                        "Discard Unsaved EDID Changes?",
+                        format!(
+                            "You have unapplied edits on {list}. Closing drmcru now will discard them unless you Export or Apply first."
+                        ),
+                        "Keep Editing",
+                        "Discard & Quit",
+                        theme.warning,
+                    )
+                }
+                CloseGuardModal::ApplyInProgress => (
+                    "System Action In Progress",
+                    "A privileged pkexec EDID install/uninstall transaction is still running. Waiting for initramfs and bootloader verification to finish is strongly recommended so you can see the result."
+                        .to_string(),
+                    "Keep Waiting",
+                    "Quit Anyway",
+                    theme.danger,
+                ),
+            };
+            return Some(
+                modal_backdrop(
+                    overlay_bg,
+                    v_flex()
+                        .w(px(500.0))
+                        .p(px(18.0))
+                        .gap(px(14.0))
+                        .rounded(theme.radius_lg)
+                        .bg(theme.popover)
+                        .border_1()
+                        .border_color(border_color)
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme.foreground)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(body),
+                        )
+                        .child(
+                            h_flex()
+                                .justify_end()
+                                .gap(px(8.0))
+                                .child(
+                                    Button::new("close-guard-cancel")
+                                        .ghost()
+                                        .small()
+                                        .label(cancel_label)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.close_guard = None;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("close-guard-confirm")
+                                        .danger()
+                                        .small()
+                                        .label(confirm_label)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.confirm_force_quit(cx);
+                                        })),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+            );
+        }
+
         if self.state.applying_in_progress {
             let theme = cx.theme();
             let label = match self
@@ -1854,17 +1986,23 @@ impl DrmcruShell {
                     v_flex()
                         .w(px(460.0))
                         .p(px(20.0))
-                        .gap(px(10.0))
+                        .gap(px(12.0))
                         .rounded(theme.radius_lg)
                         .bg(theme.popover)
                         .border_1()
                         .border_color(theme.border)
                         .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(theme.foreground)
-                                .child(label),
+                            h_flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(Spinner::new().color(theme.primary))
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(theme.foreground)
+                                        .child(label),
+                                ),
                         )
                         .child(
                             div()

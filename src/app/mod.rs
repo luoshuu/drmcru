@@ -235,6 +235,20 @@ impl AppState {
             .and_then(Option::as_mut)
     }
 
+    #[cfg(feature = "gui")]
+    pub(crate) fn dirty_monitor_connectors(&self) -> Vec<String> {
+        self.monitors
+            .iter()
+            .zip(&self.workspaces)
+            .filter_map(|(monitor, workspace)| {
+                workspace
+                    .as_ref()
+                    .filter(|workspace| workspace.has_changes())
+                    .map(|_| monitor.connector.clone())
+            })
+            .collect()
+    }
+
     pub(crate) fn selected_live_mode_label(&self) -> String {
         let Some(hypr) = self
             .selected_monitor()
