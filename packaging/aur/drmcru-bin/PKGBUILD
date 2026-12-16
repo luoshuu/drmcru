@@ -43,8 +43,7 @@ sha256sums=(
   '51b98717e46fcd1e4f2256c5dbec337a4d6981a820b93b06700a5636ecb64b9a'
   '67b4365191b1726b0a1ed787f7d688948ced12190af1e756710718154c057700'
 )
-# Update from the v0.2.0 GitHub release SHA256SUMS before publishing to AUR.
-sha256sums_x86_64=('REPLACE_WITH_V0_2_0_RELEASE_SHA256')
+sha256sums_x86_64=('445f26451ea18efd41079a7a2bfc2801eb7a7bb046de029e35add6c71bcf6bdd')
 
 package() {
   install -Dm755 "${srcdir}/${_pkgname}-${pkgver}" "${pkgdir}/usr/bin/${_pkgname}"
