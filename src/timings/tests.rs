@@ -769,3 +769,94 @@ fn extreme_requests_fail_or_validate_without_overflow() {
         }
     }
 }
+
+#[test]
+fn modeline_round_trips_and_parses_cvt_and_xrandr_formats() {
+    let original = current_1080p();
+    let formatted = format_modeline(&original);
+    assert!(formatted.starts_with("Modeline \"1920x1080_"));
+    let parsed = parse_modeline(&formatted).expect("round-trip modeline");
+    assert_eq!(parsed, original);
+
+    let cvt_output = "# 1920x1080 239.96 Hz (CVT) hsync: 291.55 kHz; pclk: 606.42 MHz\n\
+        Modeline \"1920x1080_240.00\"  606.42  1920 1968 2000 2080  1080 1083 1088 1215 +hsync -vsync";
+    let parsed_cvt = parse_modeline(cvt_output).expect("cvt output");
+    assert_eq!(parsed_cvt.h_active, 1920);
+    assert_eq!(parsed_cvt.v_active, 1080);
+    assert_eq!(parsed_cvt.h_front_porch, 48);
+    assert_eq!(parsed_cvt.h_sync_width, 32);
+    assert_eq!(parsed_cvt.h_back_porch, 80);
+    assert_eq!(parsed_cvt.v_front_porch, 3);
+    assert_eq!(parsed_cvt.v_sync_width, 5);
+    assert_eq!(parsed_cvt.v_back_porch, 127);
+    assert_eq!(parsed_cvt.pixel_clock_khz, 606_420);
+    assert!(parsed_cvt.h_sync_positive);
+    assert!(!parsed_cvt.v_sync_positive);
+    assert!(!parsed_cvt.interlaced);
+
+    let xrandr = "xrandr --newmode \"1280x960_144\" 234.00 1280 1328 1360 1440 960 963 967 1128 -hsync +vsync";
+    let parsed_xrandr = parse_modeline(xrandr).expect("xrandr newmode");
+    assert_eq!(parsed_xrandr.h_active, 1280);
+    assert_eq!(parsed_xrandr.v_active, 960);
+    assert!(!parsed_xrandr.h_sync_positive);
+    assert!(parsed_xrandr.v_sync_positive);
+
+    let hex = format_dtd_hex(&original).expect("18-byte DTD hex");
+    assert_eq!(hex.split_whitespace().count(), 18);
+}
+
+#[test]
+fn modeline_preserves_1khz_precision_and_handles_edge_cases() {
+    // 1 kHz precision round-trip
+    let mut precise = current_1080p();
+    precise.pixel_clock_khz = 148_352;
+    let formatted = format_modeline(&precise);
+    assert!(formatted.contains("148.352"));
+    assert_eq!(parse_modeline(&formatted).unwrap().pixel_clock_khz, 148_352);
+
+    // Quoted numeric mode name (including portrait integer clock)
+    let quoted_num = parse_modeline(
+        "Modeline \"144\" 325.08 1920 1968 2000 2080 1080 1083 1088 1144 +hsync -vsync",
+    )
+    .unwrap();
+    assert_eq!(quoted_num.pixel_clock_khz, 325_080);
+    assert_eq!(quoted_num.h_active, 1920);
+
+    let portrait_quoted =
+        parse_modeline("Modeline \"60\" 100 1080 1100 1120 1150 1920 1923 1928 1960 +hsync -vsync")
+            .unwrap();
+    assert_eq!(portrait_quoted.pixel_clock_khz, 100_000);
+    assert_eq!(portrait_quoted.h_active, 1080);
+    assert_eq!(portrait_quoted.v_active, 1920);
+
+    // Single-quoted mode name with spaces
+    let single_quoted = parse_modeline(
+        "xrandr --newmode '1920x1080 60Hz' 148.50 1920 2008 2052 2200 1080 1084 1089 1125 +hsync +vsync",
+    )
+    .unwrap();
+    assert_eq!(single_quoted.h_active, 1920);
+
+    // Bare 9-number line with comma decimal
+    let bare_comma = parse_modeline("148,50 1920 2008 2052 2200 1080 1084 1089 1125").unwrap();
+    assert_eq!(bare_comma.pixel_clock_khz, 148_500);
+
+    // Trailing comment with "interlaced" word must not trigger interlace
+    let commented = parse_modeline(
+        "Modeline \"1080p\" 148.50 1920 2008 2052 2200 1080 1084 1089 1125 +hsync +vsync # not interlaced",
+    )
+    .unwrap();
+    assert!(!commented.interlaced);
+
+    // Multi-line xorg.conf snippet
+    let xorg = "Section \"Monitor\"\n  Identifier \"DP-1\"\n  Modeline \"1080p\" 148.50 1920 2008 2052 2200 1080 1084 1089 1125 +hsync +vsync\nEndSection";
+    assert_eq!(parse_modeline(xorg).unwrap().h_active, 1920);
+
+    // Rejections: DoubleScan, zero-blanking/zero-sync, unknown trailing flags, unclosed quotes
+    assert!(parse_modeline("148.50 1920 2008 2052 2200 1080 1084 1089 1125 DoubleScan").is_err());
+    assert!(parse_modeline("148.50 1920 1920 1920 1920 1080 1080 1080 1080").is_err());
+    assert!(parse_modeline("148.50 1920 2008 2052 2200 1080 1084 1089 1125 bogusflag").is_err());
+    assert!(
+        parse_modeline("Modeline \"unclosed 148.50 1920 2008 2052 2200 1080 1084 1089 1125")
+            .is_err()
+    );
+}

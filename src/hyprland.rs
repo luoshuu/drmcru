@@ -179,6 +179,14 @@ pub fn inspect_mode(
     })
 }
 
+fn hyprctl_succeeded(success: bool, output: &str) -> bool {
+    if !success {
+        return false;
+    }
+    let trimmed = output.trim();
+    trimmed.is_empty() || trimmed.eq_ignore_ascii_case("ok")
+}
+
 fn apply_monitor_argument(argument: &str) -> Result<String, HyprlandError> {
     let output = Command::new("hyprctl")
         .args(["keyword", "monitor", argument])
@@ -186,7 +194,7 @@ fn apply_monitor_argument(argument: &str) -> Result<String, HyprlandError> {
         .map_err(HyprlandError::Launch)?;
     let combined = command_output_text(&output.stdout, &output.stderr);
 
-    if output.status.success() {
+    if hyprctl_succeeded(output.status.success(), &combined) {
         Ok(combined)
     } else {
         apply_monitor_argument_lua(argument).map_err(|fallback| HyprlandError::CommandFailed {
@@ -218,7 +226,7 @@ fn apply_monitor_argument_lua(argument: &str) -> Result<String, (i32, String)> {
         .output()
         .map_err(|error| (-1, error.to_string()))?;
     let combined = command_output_text(&output.stdout, &output.stderr);
-    if output.status.success() {
+    if hyprctl_succeeded(output.status.success(), &combined) {
         Ok(combined)
     } else {
         Err((output.status.code().unwrap_or(-1), combined))
@@ -849,5 +857,19 @@ mod tests {
             60.0,
             &ModeRequest::new(1080, 1080, 240.0)
         ));
+    }
+
+    #[test]
+    fn hyprctl_success_rejects_zero_exit_error_messages() {
+        assert!(hyprctl_succeeded(true, "ok"));
+        assert!(hyprctl_succeeded(true, "OK\n"));
+        assert!(hyprctl_succeeded(true, ""));
+        assert!(!hyprctl_succeeded(true, "unknown request"));
+        assert!(!hyprctl_succeeded(
+            true,
+            "Not enough arguments in '/keyword monitor'"
+        ));
+        assert!(!hyprctl_succeeded(true, "error: invalid monitor"));
+        assert!(!hyprctl_succeeded(false, "ok"));
     }
 }

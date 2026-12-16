@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=drmcru
+GenericName=Display Timing & EDID Editor
+Comment=Linux DRM/KMS custom resolution and EDID override utility
+Exec=drmcru
+Icon=drmcru
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=EDID;DRM;KMS;CRU;monitor;resolution;refresh;VRR;Hyprland;
+StartupNotify=true
+StartupWMClass=drmcru

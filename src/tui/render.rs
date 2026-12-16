@@ -1,12 +1,15 @@
-use super::state::{
+use super::support::{
+    center_label, centered_rect, focus_style, inner_rect, keep_selected_visible, row_style,
+    scroll_title,
+};
+use super::{App, HitTarget, Hitbox};
+use crate::app::editors::{
     ApplyConfirmDialog, ApplyOutcome, ApplyResultDialog, DetailedResolutionEditor, DetailsDialog,
     EditorField, ExportConfirmDialog, ExportDialog, ImportDialog, ModalButton,
-    StandardResolutionEditor, SystemOperation,
+    StandardResolutionEditor, SystemOperation, VrrRangeEditor, detailed_field_order,
 };
-use super::support::{center_label, centered_rect, focus_style, inner_rect, row_style};
-use super::{
-    App, ExtensionRow, FocusArea, GlobalAction, HitTarget, Hitbox, ModeKey, ResolutionSection,
-    SectionAction, keep_selected_visible, scroll_title,
+use crate::app::{
+    ExtensionRow, FocusArea, GlobalAction, ModeKey, ResolutionSection, SectionAction,
 };
 use crate::workspace::format_location;
 use ratatui::prelude::*;
@@ -16,7 +19,7 @@ use std::collections::BTreeMap;
 impl App {
     pub(super) fn draw(&mut self, frame: &mut Frame<'_>) {
         self.hitboxes.clear();
-        let provenance = self.mode_provenance_map();
+        let provenance = self.state.mode_provenance_map();
 
         let status_height = if frame.area().height >= 26 { 3 } else { 2 };
         let [top_bar, main_area, status_bar, bottom_bar] = Layout::vertical([
@@ -56,42 +59,42 @@ impl App {
         self.draw_resolution_section(frame, extension, ResolutionSection::Extension, &provenance);
 
         frame.render_widget(
-            Paragraph::new(self.status.as_str())
+            Paragraph::new(self.state.status.as_str())
                 .block(Block::default().borders(Borders::TOP))
                 .wrap(Wrap { trim: true }),
             status_bar,
         );
         self.draw_global_buttons(frame, bottom_bar);
 
-        if let Some(editor) = self.vrr_editor.clone() {
+        if let Some(editor) = self.state.vrr_editor.clone() {
             self.draw_vrr_editor(frame, &editor);
         }
 
-        if let Some(editor) = self.detailed_editor.clone() {
+        if let Some(editor) = self.state.detailed_editor.clone() {
             self.draw_detailed_editor(frame, &editor);
         }
-        if let Some(editor) = self.standard_editor.clone() {
+        if let Some(editor) = self.state.standard_editor.clone() {
             self.draw_standard_editor(frame, &editor);
         }
-        if let Some(dialog) = self.import_dialog.clone() {
+        if let Some(dialog) = self.state.import_dialog.clone() {
             self.draw_import_dialog(frame, &dialog);
         }
-        if let Some(dialog) = self.details_dialog.clone() {
+        if let Some(dialog) = self.state.details_dialog.clone() {
             self.draw_details_dialog(frame, &dialog);
         }
-        if let Some(dialog) = self.export_confirm_dialog.clone() {
+        if let Some(dialog) = self.state.export_confirm_dialog.clone() {
             self.draw_export_confirm_dialog(frame, &dialog);
         }
-        if let Some(dialog) = self.export_dialog.clone() {
+        if let Some(dialog) = self.state.export_dialog.clone() {
             self.draw_export_dialog(frame, &dialog);
         }
-        if let Some(dialog) = self.apply_confirm_dialog.clone() {
+        if let Some(dialog) = self.state.apply_confirm_dialog.clone() {
             self.draw_apply_confirm_dialog(frame, &dialog);
         }
-        if self.applying_in_progress {
+        if self.state.applying_in_progress {
             self.draw_apply_progress(frame);
         }
-        if let Some(dialog) = self.apply_result_dialog.clone() {
+        if let Some(dialog) = self.state.apply_result_dialog.clone() {
             self.draw_apply_result_dialog(frame, &dialog);
         }
     }
@@ -102,17 +105,19 @@ impl App {
                 Layout::horizontal([Constraint::Percentage(62), Constraint::Percentage(38)])
                     .areas(area);
             let label = self
+                .state
                 .selected_monitor()
                 .map(|monitor| monitor.label())
                 .unwrap_or_else(|| "No monitors".to_string());
             frame.render_widget(
                 Paragraph::new(format!(" Monitor: {label}  ↕"))
                     .block(Block::default().borders(Borders::ALL))
-                    .style(focus_style(self.focus == FocusArea::Monitor)),
+                    .style(focus_style(self.state.focus == FocusArea::Monitor)),
                 selector_area,
             );
             self.push_hitbox(selector_area, HitTarget::MonitorSelector, 0);
             let override_label = self
+                .state
                 .selected_override_status()
                 .map(|status| status.short_label())
                 .unwrap_or("not installed");
@@ -134,24 +139,26 @@ impl App {
         frame.render_widget(Paragraph::new("Monitor:"), label_area);
 
         let label = self
+            .state
             .selected_monitor()
             .map(|m| m.label())
             .unwrap_or_else(|| "No monitors".to_string());
         frame.render_widget(
             Paragraph::new(format!(" {}  v", label))
                 .block(Block::default().borders(Borders::ALL))
-                .style(focus_style(self.focus == FocusArea::Monitor)),
+                .style(focus_style(self.state.focus == FocusArea::Monitor)),
             selector_area,
         );
         self.push_hitbox(selector_area, HitTarget::MonitorSelector, 0);
 
         frame.render_widget(
-            Paragraph::new(format!(" {}", self.selected_live_mode_label()))
+            Paragraph::new(format!(" {}", self.state.selected_live_mode_label()))
                 .block(Block::default().borders(Borders::ALL)),
             mode_area,
         );
 
         let override_label = self
+            .state
             .selected_override_status()
             .map(|status| status.short_label())
             .unwrap_or("not installed");
@@ -162,23 +169,6 @@ impl App {
         );
     }
 
-    fn selected_live_mode_label(&self) -> String {
-        let Some(hypr) = self
-            .selected_monitor()
-            .and_then(|monitor| monitor.hyprland.as_ref())
-        else {
-            return "Live: not reported".to_string();
-        };
-
-        let (Some(width), Some(height), Some(refresh)) =
-            (hypr.active_width, hypr.active_height, hypr.refresh_hz)
-        else {
-            return "Live: unknown".to_string();
-        };
-
-        format!("Live: {width}x{height}@{refresh:.2}")
-    }
-
     fn draw_established_panel(
         &mut self,
         frame: &mut Frame<'_>,
@@ -187,33 +177,34 @@ impl App {
     ) {
         let inner = inner_rect(area);
         let len = self
+            .state
             .selected_edid()
             .map(|edid| edid.established_timings.len())
             .unwrap_or_default();
         keep_selected_visible(
-            self.selected_established,
-            &mut self.established_scroll,
+            self.state.selected_established,
+            &mut self.state.established_scroll,
             len,
             inner.height,
         );
         let title = scroll_title(
             "Established resolutions",
-            self.established_scroll,
+            self.state.established_scroll,
             len,
             inner.height,
         );
         let block = Block::default()
             .title(title)
             .borders(Borders::ALL)
-            .border_style(focus_style(self.focus == FocusArea::Established));
+            .border_style(focus_style(self.state.focus == FocusArea::Established));
         frame.render_widget(block, area);
 
-        if let Some(edid) = self.selected_edid() {
+        if let Some(edid) = self.state.selected_edid() {
             let timings = edid.established_timings.clone();
             for (visible, (index, timing)) in timings
                 .iter()
                 .enumerate()
-                .skip(self.established_scroll)
+                .skip(self.state.established_scroll)
                 .take(usize::from(inner.height))
                 .enumerate()
             {
@@ -223,7 +214,7 @@ impl App {
                     width: inner.width,
                     height: 1,
                 };
-                let selected = self.selected_established == Some(index);
+                let selected = self.state.selected_established == Some(index);
                 let key = ModeKey::new(
                     timing.width,
                     timing.height,
@@ -269,7 +260,7 @@ impl App {
         self.sync_section_scroll(section, viewport_height);
         let title = self.section_title(section, viewport_height);
         let focused = matches!(
-            (self.focus, section),
+            (self.state.focus, section),
             (FocusArea::Detailed, ResolutionSection::Detailed)
                 | (FocusArea::Standard, ResolutionSection::Standard)
                 | (FocusArea::Extension, ResolutionSection::Extension)
@@ -302,7 +293,7 @@ impl App {
         area: Rect,
         provenance: &BTreeMap<ModeKey, Vec<String>>,
     ) {
-        let rows = self.working_dtds();
+        let rows = self.state.working_dtds();
         if rows.is_empty() {
             frame.render_widget(Paragraph::new("No detailed timings."), area);
             return;
@@ -311,7 +302,7 @@ impl App {
         for (visible, (index, row)) in rows
             .iter()
             .enumerate()
-            .skip(self.detailed_scroll)
+            .skip(self.state.detailed_scroll)
             .take(usize::from(area.height))
             .enumerate()
         {
@@ -321,7 +312,7 @@ impl App {
                 width: area.width,
                 height: 1,
             };
-            let selected = self.selected_detailed == Some(index);
+            let selected = self.state.selected_detailed == Some(index);
             let suffix = ModeKey::from_timing(&row.timing)
                 .map(|key| provenance_suffix(provenance, key))
                 .unwrap_or_default();
@@ -343,7 +334,7 @@ impl App {
         area: Rect,
         provenance: &BTreeMap<ModeKey, Vec<String>>,
     ) {
-        let rows = self.working_standard_timings();
+        let rows = self.state.working_standard_timings();
         if rows.is_empty() {
             frame.render_widget(Paragraph::new("No standard timings."), area);
             return;
@@ -352,7 +343,7 @@ impl App {
         for (visible, (index, row)) in rows
             .iter()
             .enumerate()
-            .skip(self.standard_scroll)
+            .skip(self.state.standard_scroll)
             .take(usize::from(area.height))
             .enumerate()
         {
@@ -362,7 +353,7 @@ impl App {
                 width: area.width,
                 height: 1,
             };
-            let selected = self.selected_standard == Some(index);
+            let selected = self.state.selected_standard == Some(index);
             let key = ModeKey::new(
                 row.timing.width,
                 row.timing.height,
@@ -392,7 +383,7 @@ impl App {
     ) {
         let mut y = area.y;
         let header_count = self.extension_header_count(area.height);
-        if let Some(edid) = self.selected_edid() {
+        if let Some(edid) = self.state.selected_edid() {
             for cta in edid.cta_blocks.clone().iter().take(header_count) {
                 if y >= area.y.saturating_add(area.height) {
                     return;
@@ -454,7 +445,7 @@ impl App {
             }
         }
 
-        let rows = self.working_extension_rows();
+        let rows = self.state.working_extension_rows();
         if rows.is_empty() {
             if y >= area.y.saturating_add(area.height) {
                 return;
@@ -471,7 +462,7 @@ impl App {
             for (visible, (index, row)) in rows
                 .iter()
                 .enumerate()
-                .skip(self.extension_scroll)
+                .skip(self.state.extension_scroll)
                 .take(usize::from(
                     area.y.saturating_add(area.height).saturating_sub(y),
                 ))
@@ -483,7 +474,7 @@ impl App {
                     width: area.width,
                     height: 1,
                 };
-                let selected = self.selected_extension == Some(index);
+                let selected = self.state.selected_extension == Some(index);
                 let text = match row {
                     ExtensionRow::Video {
                         extension_index,
@@ -548,11 +539,11 @@ impl App {
                 self.push_hitbox(rect, HitTarget::ExtensionRow(index), 0);
             }
             y = y
-                .saturating_add(rows.len().saturating_sub(self.extension_scroll) as u16)
+                .saturating_add(rows.len().saturating_sub(self.state.extension_scroll) as u16)
                 .min(area.y.saturating_add(area.height));
         }
 
-        if let Some(workspace) = self.selected_workspace() {
+        if let Some(workspace) = self.state.selected_workspace() {
             for issue in workspace.validate() {
                 if y >= area.y.saturating_add(area.height) {
                     return;
@@ -585,7 +576,8 @@ impl App {
     }
 
     fn extension_header_count(&self, viewport_height: u16) -> usize {
-        self.selected_edid()
+        self.state
+            .selected_edid()
             .map(|edid| edid.cta_blocks.len() + edid.displayid_blocks.len())
             .unwrap_or(0)
             .min(usize::from(viewport_height.saturating_sub(1)))
@@ -593,26 +585,27 @@ impl App {
 
     fn section_title(&self, section: ResolutionSection, viewport_height: u16) -> String {
         let Some(summary) = self
+            .state
             .selected_workspace()
             .and_then(|workspace| workspace.slot_summary().ok())
         else {
             return match section {
                 ResolutionSection::Detailed => scroll_title(
                     "Detailed resolutions",
-                    self.detailed_scroll,
-                    self.working_dtds().len(),
+                    self.state.detailed_scroll,
+                    self.state.working_dtds().len(),
                     viewport_height,
                 ),
                 ResolutionSection::Standard => scroll_title(
                     "Standard resolutions",
-                    self.standard_scroll,
-                    self.working_standard_timings().len(),
+                    self.state.standard_scroll,
+                    self.state.working_standard_timings().len(),
                     viewport_height,
                 ),
                 ResolutionSection::Extension => scroll_title(
                     "Extension blocks",
-                    self.extension_scroll,
-                    self.working_extension_rows().len(),
+                    self.state.extension_scroll,
+                    self.state.working_extension_rows().len(),
                     viewport_height,
                 ),
             };
@@ -623,8 +616,8 @@ impl App {
                 "{}  base {}/{} used, {} free",
                 scroll_title(
                     "Detailed resolutions",
-                    self.detailed_scroll,
-                    self.working_dtds().len(),
+                    self.state.detailed_scroll,
+                    self.state.working_dtds().len(),
                     viewport_height
                 ),
                 summary.base_dtd_used,
@@ -635,8 +628,8 @@ impl App {
                 "{}  {}/8 used, {} free",
                 scroll_title(
                     "Standard resolutions",
-                    self.standard_scroll,
-                    self.working_standard_timings().len(),
+                    self.state.standard_scroll,
+                    self.state.working_standard_timings().len(),
                     viewport_height
                 ),
                 summary.standard_used,
@@ -646,8 +639,8 @@ impl App {
                 "{}  CTA DTDs {} used, {} free",
                 scroll_title(
                     "Extension blocks",
-                    self.extension_scroll,
-                    self.working_extension_rows().len(),
+                    self.state.extension_scroll,
+                    self.state.working_extension_rows().len(),
                     viewport_height
                 ),
                 summary.cta_dtd_used,
@@ -659,28 +652,28 @@ impl App {
     fn sync_section_scroll(&mut self, section: ResolutionSection, viewport_height: u16) {
         match section {
             ResolutionSection::Detailed => {
-                let len = self.working_dtds().len();
+                let len = self.state.working_dtds().len();
                 keep_selected_visible(
-                    self.selected_detailed,
-                    &mut self.detailed_scroll,
+                    self.state.selected_detailed,
+                    &mut self.state.detailed_scroll,
                     len,
                     viewport_height,
                 );
             }
             ResolutionSection::Standard => {
-                let len = self.working_standard_timings().len();
+                let len = self.state.working_standard_timings().len();
                 keep_selected_visible(
-                    self.selected_standard,
-                    &mut self.standard_scroll,
+                    self.state.selected_standard,
+                    &mut self.state.standard_scroll,
                     len,
                     viewport_height,
                 );
             }
             ResolutionSection::Extension => {
-                let len = self.working_extension_rows().len();
+                let len = self.state.working_extension_rows().len();
                 keep_selected_visible(
-                    self.selected_extension,
-                    &mut self.extension_scroll,
+                    self.state.selected_extension,
+                    &mut self.state.extension_scroll,
                     len,
                     viewport_height,
                 );
@@ -730,7 +723,7 @@ impl App {
     }
 
     fn draw_global_buttons(&mut self, frame: &mut Frame<'_>, area: Rect) {
-        let install_label = if self.selected_override_present() {
+        let install_label = if self.state.selected_override_present() {
             "Update"
         } else {
             "Install"
@@ -760,7 +753,7 @@ impl App {
         );
     }
 
-    fn draw_vrr_editor(&mut self, frame: &mut Frame<'_>, editor: &super::state::VrrRangeEditor) {
+    fn draw_vrr_editor(&mut self, frame: &mut Frame<'_>, editor: &VrrRangeEditor) {
         let area = centered_rect(frame.area(), 76, 14);
         frame.render_widget(Clear, area);
         frame.render_widget(
@@ -843,7 +836,7 @@ impl App {
             intro,
         );
 
-        for (field, rect, label) in editor.field_rows(fields) {
+        for (field, rect, label) in detailed_field_rows(editor, fields) {
             let active = editor.active_field == field;
             let text = format!("{label:<10} [{}]", editor.render_field(field, active));
             frame.render_widget(Paragraph::new(text).style(focus_style(active)), rect);
@@ -897,7 +890,7 @@ impl App {
             intro,
         );
 
-        let field_rects = editor.field_rects(fields);
+        let field_rects = standard_field_rects(fields);
         for (field, rect, label) in [
             (EditorField::Width, field_rects[0], "Width"),
             (EditorField::Height, field_rects[1], "Height"),
@@ -991,7 +984,7 @@ impl App {
         let len = paragraph.line_count(body.width);
         let max_scroll = len.saturating_sub(viewport);
         let scroll = dialog.scroll.min(max_scroll);
-        if let Some(open) = self.details_dialog.as_mut() {
+        if let Some(open) = self.state.details_dialog.as_mut() {
             open.max_scroll = Some(max_scroll);
             open.scroll = open.scroll.min(max_scroll);
         }
@@ -1107,14 +1100,17 @@ impl App {
 
     fn draw_apply_progress(&mut self, frame: &mut Frame<'_>) {
         let operation = self
+            .state
             .applying_operation
             .or_else(|| {
-                self.apply_confirm_dialog
+                self.state
+                    .apply_confirm_dialog
                     .as_ref()
                     .map(|dialog| dialog.operation)
             })
             .or_else(|| {
-                self.apply_result_dialog
+                self.state
+                    .apply_result_dialog
                     .as_ref()
                     .map(|dialog| dialog.operation)
             })
@@ -1150,7 +1146,7 @@ impl App {
             / 100) as usize;
         let spinner = spinner_frames[tick % spinner_frames.len()];
 
-        let hint = if self.quit_armed_during_apply {
+        let hint = if self.state.quit_armed_during_apply {
             "Press q again to quit without waiting."
         } else {
             "Press q twice to quit without waiting."
@@ -1216,7 +1212,7 @@ impl App {
             .line_count(body.width)
             .saturating_sub(usize::from(body.height.max(1)));
         let scroll = dialog.scroll.min(max_scroll);
-        if let Some(open) = self.apply_confirm_dialog.as_mut() {
+        if let Some(open) = self.state.apply_confirm_dialog.as_mut() {
             open.max_scroll = Some(max_scroll);
             open.scroll = open.scroll.min(max_scroll);
         }
@@ -1318,7 +1314,7 @@ impl App {
             .line_count(body.width)
             .saturating_sub(usize::from(body.height.max(1)));
         let scroll = dialog.scroll.min(max_scroll);
-        if let Some(open) = self.apply_result_dialog.as_mut() {
+        if let Some(open) = self.state.apply_result_dialog.as_mut() {
             open.max_scroll = Some(max_scroll);
             open.scroll = open.scroll.min(max_scroll);
         }
@@ -1345,11 +1341,51 @@ impl App {
         // drawn last (on top) wins.
         self.hitboxes
             .iter()
-            .filter(|hitbox| !self.modal_open() || hitbox.z > 0)
+            .filter(|hitbox| !self.state.modal_open() || hitbox.z > 0)
             .filter(|hitbox| super::support::rect_contains(hitbox.rect, x, y))
             .max_by_key(|hitbox| hitbox.z)
             .copied()
     }
+}
+
+fn detailed_field_rows(
+    editor: &DetailedResolutionEditor,
+    area: Rect,
+) -> Vec<(EditorField, Rect, &'static str)> {
+    let order = detailed_field_order();
+    let visible = usize::from(area.height).min(order.len());
+    let active = order
+        .iter()
+        .position(|(field, _)| *field == editor.active_field)
+        .unwrap_or(0);
+    let start = active
+        .saturating_add(1)
+        .saturating_sub(visible)
+        .min(order.len() - visible);
+    order
+        .into_iter()
+        .skip(start)
+        .take(visible)
+        .enumerate()
+        .map(|(index, (field, label))| {
+            (
+                field,
+                Rect::new(area.x, area.y + index as u16, area.width, 1),
+                label,
+            )
+        })
+        .collect()
+}
+
+fn standard_field_rects(area: Rect) -> [Rect; 3] {
+    let [width, height, refresh, _rest] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(area);
+    [width, height, refresh]
 }
 
 fn provenance_suffix(provenance: &BTreeMap<ModeKey, Vec<String>>, key: ModeKey) -> String {

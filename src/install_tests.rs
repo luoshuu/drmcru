@@ -1592,6 +1592,44 @@ fn sha256_and_staged_edid_file_work() {
 }
 
 #[test]
+fn unlinked_capture_files_record_output_without_leaving_temp_files() {
+    let before: usize = fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("drmcru-capture-test-")
+        })
+        .count();
+
+    let mut out = create_unlinked_capture_file("drmcru-capture-test").unwrap();
+    let mut err = create_unlinked_capture_file("drmcru-capture-test").unwrap();
+    let status = Command::new("bash")
+        .args(["-c", "echo hello-out; echo hello-err >&2"])
+        .stdout(Stdio::from(out.try_clone().unwrap()))
+        .stderr(Stdio::from(err.try_clone().unwrap()))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(read_capture_file(&mut out).trim(), "hello-out");
+    assert_eq!(read_capture_file(&mut err).trim(), "hello-err");
+
+    let after: usize = fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("drmcru-capture-test-")
+        })
+        .count();
+    assert_eq!(after, before);
+}
+
+#[test]
 fn limine_transaction_refuses_machines_omarchy_moved_to_systemd_boot() {
     let fixture = ScriptFixture::new();
     fixture.command("omarchy-boot-backend", "printf 'systemd-boot\\n'");

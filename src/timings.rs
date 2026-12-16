@@ -1074,5 +1074,262 @@ impl Calc {
     }
 }
 
+/// Formats a `TimingDescriptor` as a standard X11 / `xrandr` `Modeline` string.
+#[cfg(any(feature = "gui", test))]
+pub fn format_modeline(timing: &TimingDescriptor) -> String {
+    let refresh = timing.refresh_hz().unwrap_or(60.0);
+    let pclk_mhz = f64::from(timing.pixel_clock_khz) / 1000.0;
+    let h_sync_start = u32::from(timing.h_active) + u32::from(timing.h_front_porch);
+    let h_sync_end = h_sync_start + u32::from(timing.h_sync_width);
+    let h_total = timing.h_total();
+    let v_sync_start = u32::from(timing.v_active) + u32::from(timing.v_front_porch);
+    let v_sync_end = v_sync_start + u32::from(timing.v_sync_width);
+    let v_total = timing.v_total();
+    let h_pol = if timing.h_sync_positive {
+        "+hsync"
+    } else {
+        "-hsync"
+    };
+    let v_pol = if timing.v_sync_positive {
+        "+vsync"
+    } else {
+        "-vsync"
+    };
+    let interlace = if timing.interlaced { " interlace" } else { "" };
+    let label = if timing.interlaced {
+        format!("{}x{}_{:.2}i", timing.h_active, timing.v_active, refresh)
+    } else {
+        format!("{}x{}_{:.2}", timing.h_active, timing.v_active, refresh)
+    };
+    format!(
+        "Modeline \"{label}\" {pclk_mhz:.3} {} {h_sync_start} {h_sync_end} {h_total} {} {v_sync_start} {v_sync_end} {v_total} {h_pol} {v_pol}{interlace}",
+        timing.h_active, timing.v_active
+    )
+}
+
+/// Parses an X11 `Modeline`, `cvt`/`gtf` output, `xrandr --newmode`, or bare
+/// 9-number timing line into a `TimingDescriptor`.
+#[cfg(any(feature = "gui", test))]
+pub fn parse_modeline(input: &str) -> Result<TimingDescriptor, &'static str> {
+    let candidates: Vec<&str> = input
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    if candidates.is_empty() {
+        return Err("clipboard does not contain a modeline");
+    }
+
+    // Prefer lines explicitly prefixed with Modeline/xrandr/--newmode (e.g. inside xorg.conf).
+    let mut ordered = Vec::with_capacity(candidates.len());
+    for &line in &candidates {
+        let first = line.split_whitespace().next().unwrap_or("");
+        if first.eq_ignore_ascii_case("modeline")
+            || first.eq_ignore_ascii_case("xrandr")
+            || first.eq_ignore_ascii_case("--newmode")
+        {
+            ordered.push(line);
+        }
+    }
+    for &line in &candidates {
+        if !ordered.contains(&line) {
+            ordered.push(line);
+        }
+    }
+
+    let mut first_error = None;
+    for line in ordered {
+        match parse_modeline_line(line) {
+            Ok(timing) => return Ok(timing),
+            Err(err) => {
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
+            }
+        }
+    }
+
+    Err(first_error.unwrap_or("clipboard does not contain a modeline"))
+}
+
+#[cfg(any(feature = "gui", test))]
+fn parse_modeline_line(line: &str) -> Result<TimingDescriptor, &'static str> {
+    let tokens = tokenize_modeline(line)?;
+    if tokens.is_empty() {
+        return Err("clipboard does not contain a modeline");
+    }
+
+    // Strip optional leading keywords: Modeline, xrandr, --newmode, and optional mode name.
+    let mut index = 0;
+    if tokens[index].0.eq_ignore_ascii_case("xrandr") {
+        index += 1;
+    }
+    if index < tokens.len()
+        && (tokens[index].0.eq_ignore_ascii_case("modeline")
+            || tokens[index].0.eq_ignore_ascii_case("--newmode"))
+    {
+        index += 1;
+    }
+    // Skip quoted or non-numeric mode name token if present (normalizing comma decimals first).
+    if index < tokens.len()
+        && (tokens[index].1 || tokens[index].0.replace(',', ".").parse::<f64>().is_err())
+    {
+        index += 1;
+    }
+
+    let remaining = &tokens[index..];
+    if remaining.len() < 9 {
+        return Err("modeline requires pixel clock and 8 H/V timing numbers");
+    }
+
+    let pclk_mhz = remaining[0]
+        .0
+        .replace(',', ".")
+        .parse::<f64>()
+        .map_err(|_| "invalid modeline pixel clock")?;
+    // Allow high-clock modes (DisplayID/8K) into the editor; EDID 1.4's 655.35 MHz
+    // encoding limit is surfaced as a validation warning inside the editor.
+    if !pclk_mhz.is_finite() || pclk_mhz <= 0.0 || pclk_mhz > 6553.5 {
+        return Err("modeline pixel clock out of range");
+    }
+    let pixel_clock_khz = (pclk_mhz * 1000.0).round() as u32;
+    if pixel_clock_khz == 0 {
+        return Err("modeline pixel clock must be greater than zero");
+    }
+
+    let parse_u32 = |s: &str| {
+        s.parse::<u32>()
+            .map_err(|_| "invalid modeline timing integer")
+    };
+    let h_active = parse_u32(&remaining[1].0)?;
+    let h_sync_start = parse_u32(&remaining[2].0)?;
+    let h_sync_end = parse_u32(&remaining[3].0)?;
+    let h_total = parse_u32(&remaining[4].0)?;
+    let v_active = parse_u32(&remaining[5].0)?;
+    let v_sync_start = parse_u32(&remaining[6].0)?;
+    let v_sync_end = parse_u32(&remaining[7].0)?;
+    let v_total = parse_u32(&remaining[8].0)?;
+
+    if h_active == 0
+        || v_active == 0
+        || h_sync_start < h_active
+        || h_sync_end <= h_sync_start
+        || h_total < h_sync_end
+        || h_total <= h_active
+        || v_sync_start < v_active
+        || v_sync_end <= v_sync_start
+        || v_total < v_sync_end
+        || v_total <= v_active
+    {
+        return Err(
+            "modeline H/V timing values must be non-decreasing with non-zero sync and blanking",
+        );
+    }
+
+    let to_u16 = |value: u32| u16::try_from(value).map_err(|_| "modeline value exceeds EDID range");
+    let h_front_porch = to_u16(h_sync_start - h_active)?;
+    let h_sync_width = to_u16(h_sync_end - h_sync_start)?;
+    let h_back_porch = to_u16(h_total - h_sync_end)?;
+    let h_blanking = to_u16(h_total - h_active)?;
+    let v_front_porch = to_u16(v_sync_start - v_active)?;
+    let v_sync_width = to_u16(v_sync_end - v_sync_start)?;
+    let v_back_porch = to_u16(v_total - v_sync_end)?;
+    let v_blanking = to_u16(v_total - v_active)?;
+
+    let mut h_sync_positive = true;
+    let mut v_sync_positive = false;
+    let mut interlaced = false;
+    for (flag, _) in &remaining[9..] {
+        let lower = flag.to_ascii_lowercase();
+        match lower.as_str() {
+            "+hsync" => h_sync_positive = true,
+            "-hsync" => h_sync_positive = false,
+            "+vsync" => v_sync_positive = true,
+            "-vsync" => v_sync_positive = false,
+            "interlace" | "interlaced" => interlaced = true,
+            "doublescan" | "double-scan" => {
+                return Err("DoubleScan modelines are not supported in EDID DTDs");
+            }
+            _ => return Err("modeline contains unsupported flag or trailing tokens"),
+        }
+    }
+
+    Ok(TimingDescriptor {
+        pixel_clock_khz,
+        h_active: to_u16(h_active)?,
+        h_blanking,
+        h_front_porch,
+        h_sync_width,
+        h_back_porch,
+        v_active: to_u16(v_active)?,
+        v_blanking,
+        v_front_porch,
+        v_sync_width,
+        v_back_porch,
+        h_sync_positive,
+        v_sync_positive,
+        interlaced,
+    })
+}
+
+#[cfg(any(feature = "gui", test))]
+fn tokenize_modeline(line: &str) -> Result<Vec<(String, bool)>, &'static str> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut token_was_quoted = false;
+    let mut has_token = false;
+
+    for ch in line.chars() {
+        if let Some(active_quote) = quote {
+            if ch == active_quote {
+                quote = None;
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+        if ch == '#' {
+            break;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+            token_was_quoted = true;
+            has_token = true;
+            continue;
+        }
+        if ch.is_whitespace() {
+            if has_token {
+                out.push((std::mem::take(&mut current), token_was_quoted));
+                token_was_quoted = false;
+                has_token = false;
+            }
+        } else {
+            current.push(ch);
+            has_token = true;
+        }
+    }
+    if quote.is_some() {
+        return Err("modeline has unclosed quotes");
+    }
+    if has_token {
+        out.push((current, token_was_quoted));
+    }
+    Ok(out)
+}
+
+/// Encodes a `TimingDescriptor` into its space-separated 18-byte EDID DTD hex representation.
+#[cfg(any(feature = "gui", test))]
+pub fn format_dtd_hex(timing: &TimingDescriptor) -> Option<String> {
+    let bytes = crate::edid::encode_detailed_timing(timing).ok()?;
+    Some(
+        bytes
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
 #[cfg(test)]
 mod tests;

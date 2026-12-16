@@ -15,6 +15,7 @@ pub fn run() -> Result<()> {
         Err(error) => format!("unknown ({error})"),
     };
     let support = install::inspect_system_support();
+    let frontend_preference = crate::config::describe_frontend_preference();
     let overrides = monitors
         .iter()
         .map(|monitor| inspect_connector_override(&monitor.connector))
@@ -22,7 +23,13 @@ pub fn run() -> Result<()> {
 
     println!(
         "{}",
-        report_text(&monitors, &support, &overrides, &hyprland_version)
+        report_text(
+            &monitors,
+            &support,
+            &overrides,
+            &hyprland_version,
+            &frontend_preference,
+        )
     );
     Ok(())
 }
@@ -32,11 +39,13 @@ fn report_text(
     support: &SystemSupportReport,
     overrides: &[InstalledOverrideStatus],
     hyprland_version: &str,
+    frontend_preference: &str,
 ) -> String {
     let mut lines = vec![
         format!("drmcru {}", env!("CARGO_PKG_VERSION")),
         "Doctor report".to_string(),
         format!("Hyprland: {hyprland_version}"),
+        format!("Frontend preference: {frontend_preference}"),
         String::new(),
         "System support".to_string(),
     ];
@@ -306,9 +315,11 @@ mod tests {
             &sample_support(),
             &[sample_override()],
             "0.56.0",
+            "auto (default)",
         );
 
         assert!(report.contains("Hyprland: 0.56.0"));
+        assert!(report.contains("Frontend preference: auto (default)"));
         assert!(report.contains("Automatic Apply: supported"));
         assert!(report.contains("1. DP-1"));
         assert!(report.contains("EDID name: Test Monitor"));
