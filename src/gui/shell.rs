@@ -45,6 +45,8 @@ pub(crate) struct DrmcruShell {
     pub(super) demo_mode: bool,
     theme_preference: ThemePreference,
     pub(super) theme_label: String,
+    #[cfg(feature = "tui")]
+    pub(super) default_frontend: crate::cli::FrontendPreference,
     pub(super) close_guard: Option<CloseGuardModal>,
     allow_immediate_close: bool,
     portal_busy: bool,
@@ -75,6 +77,8 @@ impl DrmcruShell {
             demo_mode,
             theme_preference,
             theme_label,
+            #[cfg(feature = "tui")]
+            default_frontend: crate::config::load_user_config().frontend,
             close_guard: None,
             allow_immediate_close: false,
             portal_busy: false,
@@ -149,6 +153,29 @@ impl DrmcruShell {
         self.theme_label = resolved.source_label;
         self.state.status = format!("Theme switched to {}.", self.theme_label);
         cx.refresh_windows();
+        cx.notify();
+    }
+
+    #[cfg(feature = "tui")]
+    pub(super) fn toggle_default_frontend(&mut self, cx: &mut Context<Self>) {
+        match crate::config::toggle_default_frontend(self.default_frontend) {
+            Ok((next, path)) => {
+                self.default_frontend = next;
+                self.state.status = match next {
+                    crate::cli::FrontendPreference::Tui => format!(
+                        "Default frontend set to TUI ({}). Future launches open TUI; use `drmcru --gui` or press `g` in TUI to switch back.",
+                        path.display()
+                    ),
+                    _ => format!(
+                        "Default frontend set to GUI/auto ({}). Future launches open GUI when available.",
+                        path.display()
+                    ),
+                };
+            }
+            Err(error) => {
+                self.state.status = format!("Could not save frontend preference: {error}");
+            }
+        }
         cx.notify();
     }
 

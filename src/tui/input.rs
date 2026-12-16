@@ -93,6 +93,27 @@ impl App {
             KeyCode::Char('A') => self.state.apply_selected_monitor(),
             KeyCode::Char('u') => self.state.uninstall_selected_monitor(),
             KeyCode::Char('i') => self.state.open_selected_details(),
+            #[cfg(feature = "gui")]
+            KeyCode::Char('g') => {
+                let current = crate::config::load_user_config().frontend;
+                match crate::config::toggle_default_frontend(current) {
+                    Ok((next, path)) => {
+                        self.state.status = match next {
+                            crate::cli::FrontendPreference::Tui => format!(
+                                "Default frontend set to TUI ({}). Press g or run `drmcru --gui` to switch back.",
+                                path.display()
+                            ),
+                            _ => format!(
+                                "Default frontend set to GUI/auto ({}). Future launches open GUI when available.",
+                                path.display()
+                            ),
+                        };
+                    }
+                    Err(error) => {
+                        self.state.status = format!("Could not save frontend preference: {error}");
+                    }
+                }
+            }
             KeyCode::Char('c') => match self.state.focus {
                 FocusArea::Detailed => {
                     let _ = self.state.copy_selected_detailed();

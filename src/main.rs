@@ -3,6 +3,7 @@
 #[cfg(any(feature = "gui", feature = "tui"))]
 mod app;
 mod cli;
+mod config;
 #[cfg(any(feature = "gui", feature = "tui", test))]
 mod demo;
 mod discovery;
@@ -45,10 +46,10 @@ fn main() -> Result<()> {
     }
 }
 
-fn run_interactive(options: LaunchOptions) -> Result<()> {
+fn run_interactive(mut options: LaunchOptions) -> Result<()> {
     #[cfg(not(any(feature = "gui", feature = "tui")))]
     {
-        let _ = options;
+        let _ = &mut options;
         anyhow::bail!(
             "this drmcru binary was built without `gui` or `tui` features; run `drmcru doctor` instead"
         );
@@ -56,6 +57,8 @@ fn run_interactive(options: LaunchOptions) -> Result<()> {
 
     #[cfg(any(feature = "gui", feature = "tui"))]
     {
+        options.frontend =
+            config::resolve_effective_frontend(options.frontend).map_err(anyhow::Error::msg)?;
         preflight_frontend(&options)?;
 
         let monitors = if options.demo {

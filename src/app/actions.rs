@@ -2311,6 +2311,7 @@ fn gui_help_lines() -> Vec<String> {
         "• Manual Lock (Lock Clock, Lock Refresh, Lock Totals) for porch/blanking edits",
         "• Live 2D signal timing frame, bandwidth link-fit card, and scanout/VBI latency card",
         "• Copy/Paste X11 Modeline and Save as New inside the Detailed Resolution Editor",
+        "• Header Default: GUI / TUI button saves ~/.config/drmcru/config.toml (also configurable via DRMCRU_FRONTEND)",
     ]
     .into_iter()
     .map(str::to_string)
@@ -2335,6 +2336,7 @@ fn help_lines() -> Vec<String> {
         "Enter             Open details, edit a selected row, or add when no row is selected",
         "? / h / F1        Open this help",
         "i                 Details for the focused monitor or row",
+        "g                 Toggle default startup frontend between GUI/auto and TUI",
         "e                 Export patched EDID",
         "Shift+R           Edit the advertised VRR range",
         "Shift+E           Edit the selected detailed, standard, or CTA DTD row",

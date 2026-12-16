@@ -1,8 +1,19 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FrontendPreference {
+    #[default]
     Auto,
     Gui,
     Tui,
+}
+
+impl FrontendPreference {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Gui => "gui",
+            Self::Tui => "tui",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +176,17 @@ pub fn help_text() -> String {
         #[cfg(feature = "gui")]
         lines.push(
             "  --theme <auto|dark|light> GUI color theme (default: auto; syncs Omarchy when present)"
+                .to_string(),
+        );
+    }
+
+    #[cfg(all(feature = "gui", feature = "tui"))]
+    {
+        lines.push(String::new());
+        lines.push("Config & Environment:".to_string());
+        lines.push("  DRMCRU_FRONTEND=<auto|gui|tui>  Override default frontend".to_string());
+        lines.push(
+            "  ~/.config/drmcru/config.toml    Persistent config (`frontend = \"tui\"`)"
                 .to_string(),
         );
     }

@@ -38,6 +38,77 @@ impl DrmcruShell {
             format!("Theme: {}", self.theme_label)
         };
 
+        let right_actions = h_flex()
+            .flex_shrink_0()
+            .gap(px(8.0))
+            .items_center()
+            .child(
+                Button::new("open-details")
+                    .ghost()
+                    .small()
+                    .label("Details")
+                    .disabled(!has_monitor || blocking)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.open_selected_details();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("refresh-monitors")
+                    .ghost()
+                    .small()
+                    .label("Refresh")
+                    .disabled(self.demo_mode || blocking)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.request_refresh_monitors(cx);
+                    })),
+            );
+
+        #[cfg(feature = "tui")]
+        let right_actions = {
+            let is_tui = self.default_frontend == crate::cli::FrontendPreference::Tui;
+            let frontend_button_label = if viewport_width < px(860.0) {
+                if is_tui { "TUI" } else { "GUI" }
+            } else if is_tui {
+                "Default: TUI"
+            } else {
+                "Default: GUI"
+            };
+            right_actions.child(
+                Button::new("toggle-default-frontend")
+                    .ghost()
+                    .small()
+                    .label(frontend_button_label)
+                    .disabled(blocking)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_default_frontend(cx);
+                    })),
+            )
+        };
+
+        let right_actions = right_actions
+            .child(
+                Button::new("cycle-theme")
+                    .ghost()
+                    .small()
+                    .label(theme_button_label)
+                    .disabled(blocking)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.cycle_theme(cx);
+                    })),
+            )
+            .child(
+                Button::new("open-help")
+                    .ghost()
+                    .small()
+                    .label("Help")
+                    .disabled(blocking)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.open_gui_help_dialog();
+                        cx.notify();
+                    })),
+            );
+
         h_flex()
             .w_full()
             .h(px(54.0))
@@ -112,54 +183,7 @@ impl DrmcruShell {
                         ))
                     }),
             )
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .gap(px(8.0))
-                    .items_center()
-                    .child(
-                        Button::new("open-details")
-                            .ghost()
-                            .small()
-                            .label("Details")
-                            .disabled(!has_monitor || blocking)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.open_selected_details();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("refresh-monitors")
-                            .ghost()
-                            .small()
-                            .label("Refresh")
-                            .disabled(self.demo_mode || blocking)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.request_refresh_monitors(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("cycle-theme")
-                            .ghost()
-                            .small()
-                            .label(theme_button_label)
-                            .disabled(blocking)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.cycle_theme(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("open-help")
-                            .ghost()
-                            .small()
-                            .label("Help")
-                            .disabled(blocking)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.open_gui_help_dialog();
-                                cx.notify();
-                            })),
-                    ),
-            )
+            .child(right_actions)
     }
 
     pub(super) fn render_sidebar(

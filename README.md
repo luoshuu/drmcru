@@ -2,7 +2,7 @@
 
 `drmcru` edits Linux monitor EDID data, exports patched EDID binaries, and installs boot-time EDID overrides so the kernel exposes custom resolutions and refresh rates. It ships a native GPUI desktop GUI and a Ratatui terminal UI sharing one EDID engine, with Hyprland integration for live mode discovery, switching, verification, and generated monitor rules.
 
-Running `drmcru` opens the GPUI desktop GUI when a Wayland or X11 display server and a Vulkan driver are present, and falls back to the TUI on headless TTYs or over SSH (`--gui` or `--tui` forces a frontend). On Omarchy, the GUI follows the active Omarchy theme and Hyprland corner rounding live (`--theme auto|dark|light` overrides it).
+Running `drmcru` opens the GPUI desktop GUI when a Wayland or X11 display server and a Vulkan driver are present, and falls back to the TUI on headless TTYs or over SSH (`--gui` or `--tui` forces a frontend). To make TUI (or GUI) the persistent default, click **Default: GUI/TUI** in the GUI header, press `g` in the TUI, set `DRMCRU_FRONTEND=tui|gui|auto`, or set `frontend = "tui"` in `~/.config/drmcru/config.toml`. On Omarchy, the GUI follows the active Omarchy theme and Hyprland corner rounding live (`--theme auto|dark|light` overrides it).
 
 > `drmcru` is an early preview. EDID overrides alter display initialization; keep a working mode or recovery boot option available.
 
@@ -84,6 +84,7 @@ Common invocations:
 cargo run                            # Auto-select GUI, fall back to TUI on TTY/SSH
 cargo run -- --tui                   # Force the Ratatui TUI
 cargo run -- --gui                   # Require the GPUI desktop GUI
+DRMCRU_FRONTEND=tui cargo run        # Override default frontend via env (or ~/.config/drmcru/config.toml)
 cargo run -- --theme dark            # Override theme: auto, dark, or light
 cargo run -- demo                    # Preview with synthetic displays
 cargo run -- demo --tui              # Preview TUI with synthetic displays
