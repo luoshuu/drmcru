@@ -804,3 +804,59 @@ fn modeline_round_trips_and_parses_cvt_and_xrandr_formats() {
     let hex = format_dtd_hex(&original).expect("18-byte DTD hex");
     assert_eq!(hex.split_whitespace().count(), 18);
 }
+
+#[test]
+fn modeline_preserves_1khz_precision_and_handles_edge_cases() {
+    // 1 kHz precision round-trip
+    let mut precise = current_1080p();
+    precise.pixel_clock_khz = 148_352;
+    let formatted = format_modeline(&precise);
+    assert!(formatted.contains("148.352"));
+    assert_eq!(parse_modeline(&formatted).unwrap().pixel_clock_khz, 148_352);
+
+    // Quoted numeric mode name (including portrait integer clock)
+    let quoted_num = parse_modeline(
+        "Modeline \"144\" 325.08 1920 1968 2000 2080 1080 1083 1088 1144 +hsync -vsync",
+    )
+    .unwrap();
+    assert_eq!(quoted_num.pixel_clock_khz, 325_080);
+    assert_eq!(quoted_num.h_active, 1920);
+
+    let portrait_quoted =
+        parse_modeline("Modeline \"60\" 100 1080 1100 1120 1150 1920 1923 1928 1960 +hsync -vsync")
+            .unwrap();
+    assert_eq!(portrait_quoted.pixel_clock_khz, 100_000);
+    assert_eq!(portrait_quoted.h_active, 1080);
+    assert_eq!(portrait_quoted.v_active, 1920);
+
+    // Single-quoted mode name with spaces
+    let single_quoted = parse_modeline(
+        "xrandr --newmode '1920x1080 60Hz' 148.50 1920 2008 2052 2200 1080 1084 1089 1125 +hsync +vsync",
+    )
+    .unwrap();
+    assert_eq!(single_quoted.h_active, 1920);
+
+    // Bare 9-number line with comma decimal
+    let bare_comma = parse_modeline("148,50 1920 2008 2052 2200 1080 1084 1089 1125").unwrap();
+    assert_eq!(bare_comma.pixel_clock_khz, 148_500);
+
+    // Trailing comment with "interlaced" word must not trigger interlace
+    let commented = parse_modeline(
+        "Modeline \"1080p\" 148.50 1920 2008 2052 2200 1080 1084 1089 1125 +hsync +vsync # not interlaced",
+    )
+    .unwrap();
+    assert!(!commented.interlaced);
+
+    // Multi-line xorg.conf snippet
+    let xorg = "Section \"Monitor\"\n  Identifier \"DP-1\"\n  Modeline \"1080p\" 148.50 1920 2008 2052 2200 1080 1084 1089 1125 +hsync +vsync\nEndSection";
+    assert_eq!(parse_modeline(xorg).unwrap().h_active, 1920);
+
+    // Rejections: DoubleScan, zero-blanking/zero-sync, unknown trailing flags, unclosed quotes
+    assert!(parse_modeline("148.50 1920 2008 2052 2200 1080 1084 1089 1125 DoubleScan").is_err());
+    assert!(parse_modeline("148.50 1920 1920 1920 1920 1080 1080 1080 1080").is_err());
+    assert!(parse_modeline("148.50 1920 2008 2052 2200 1080 1084 1089 1125 bogusflag").is_err());
+    assert!(
+        parse_modeline("Modeline \"unclosed 148.50 1920 2008 2052 2200 1080 1084 1089 1125")
+            .is_err()
+    );
+}

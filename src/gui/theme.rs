@@ -55,11 +55,21 @@ pub(crate) struct OmarchyColors {
 }
 
 pub(crate) fn apply_theme(preference: ThemePreference, cx: &mut App) -> ResolvedTheme {
-    let resolved = resolve_theme(
+    apply_resolved_theme(
         preference,
         read_omarchy_colors_from_env().as_ref(),
         detect_hyprland_rounding(),
-    );
+        cx,
+    )
+}
+
+pub(crate) fn apply_resolved_theme(
+    preference: ThemePreference,
+    omarchy: Option<&OmarchyColors>,
+    hyprland_rounding: Option<usize>,
+    cx: &mut App,
+) -> ResolvedTheme {
+    let resolved = resolve_theme(preference, omarchy, hyprland_rounding);
     let config = Rc::new(resolved.to_theme_config());
     Theme::update(cx, |theme| {
         theme.apply_config(&config);
@@ -158,44 +168,55 @@ impl ResolvedTheme {
     pub(crate) fn to_theme_config(&self) -> ThemeConfig {
         let p = &self.palette;
         let mut colors = ThemeConfigColors::default();
-        colors.background = Some(SharedString::from(p.background.clone()));
-        colors.foreground = Some(SharedString::from(p.foreground.clone()));
-        colors.border = Some(SharedString::from(p.border.clone()));
-        colors.input = Some(SharedString::from(p.border.clone()));
-        colors.ring = Some(SharedString::from(p.accent.clone()));
-        colors.caret = Some(SharedString::from(p.accent.clone()));
-        colors.primary = Some(SharedString::from(p.accent.clone()));
-        colors.primary_foreground = Some(SharedString::from(p.accent_foreground.clone()));
-        colors.secondary = Some(SharedString::from(p.surface_elevated.clone()));
-        colors.secondary_foreground = Some(SharedString::from(p.foreground.clone()));
-        colors.accent = Some(SharedString::from(p.selection.clone()));
-        colors.accent_foreground = Some(SharedString::from(p.foreground.clone()));
-        colors.muted = Some(SharedString::from(p.surface.clone()));
-        colors.muted_foreground = Some(SharedString::from(p.muted_foreground.clone()));
-        colors.popover = Some(SharedString::from(p.surface.clone()));
-        colors.popover_foreground = Some(SharedString::from(p.foreground.clone()));
-        colors.sidebar = Some(SharedString::from(p.sidebar.clone()));
-        colors.sidebar_foreground = Some(SharedString::from(p.foreground.clone()));
-        colors.sidebar_border = Some(SharedString::from(p.border.clone()));
-        colors.sidebar_accent = Some(SharedString::from(p.selection.clone()));
-        colors.sidebar_accent_foreground = Some(SharedString::from(p.foreground.clone()));
-        colors.sidebar_primary = Some(SharedString::from(p.accent.clone()));
-        colors.sidebar_primary_foreground = Some(SharedString::from(p.accent_foreground.clone()));
-        colors.list = Some(SharedString::from(p.background.clone()));
-        colors.list_even = Some(SharedString::from(p.surface.clone()));
-        colors.list_head = Some(SharedString::from(p.surface.clone()));
-        colors.list_active = Some(SharedString::from(p.selection.clone()));
-        colors.list_active_border = Some(SharedString::from(p.accent.clone()));
-        colors.list_hover = Some(SharedString::from(p.surface_elevated.clone()));
-        colors.selection = Some(SharedString::from(p.selection.clone()));
-        colors.title_bar = Some(SharedString::from(p.sidebar.clone()));
-        colors.title_bar_border = Some(SharedString::from(p.border.clone()));
-        colors.status_bar = Some(SharedString::from(p.sidebar.clone()));
-        colors.status_bar_border = Some(SharedString::from(p.border.clone()));
-        colors.group_box = Some(SharedString::from(p.surface.clone()));
-        colors.group_box_foreground = Some(SharedString::from(p.foreground.clone()));
-        colors.group_box_title_foreground = Some(SharedString::from(p.muted_foreground.clone()));
-        colors.progress_bar = Some(SharedString::from(p.accent.clone()));
+        let background = SharedString::from(p.background.clone());
+        let surface = SharedString::from(p.surface.clone());
+        let surface_elevated = SharedString::from(p.surface_elevated.clone());
+        let sidebar = SharedString::from(p.sidebar.clone());
+        let foreground = SharedString::from(p.foreground.clone());
+        let muted_foreground = SharedString::from(p.muted_foreground.clone());
+        let border = SharedString::from(p.border.clone());
+        let accent = SharedString::from(p.accent.clone());
+        let accent_foreground = SharedString::from(p.accent_foreground.clone());
+        let selection = SharedString::from(p.selection.clone());
+
+        colors.background = Some(background.clone());
+        colors.foreground = Some(foreground.clone());
+        colors.border = Some(border.clone());
+        colors.input = Some(border.clone());
+        colors.ring = Some(accent.clone());
+        colors.caret = Some(accent.clone());
+        colors.primary = Some(accent.clone());
+        colors.primary_foreground = Some(accent_foreground.clone());
+        colors.secondary = Some(surface_elevated.clone());
+        colors.secondary_foreground = Some(foreground.clone());
+        colors.accent = Some(selection.clone());
+        colors.accent_foreground = Some(foreground.clone());
+        colors.muted = Some(surface.clone());
+        colors.muted_foreground = Some(muted_foreground.clone());
+        colors.popover = Some(surface.clone());
+        colors.popover_foreground = Some(foreground.clone());
+        colors.sidebar = Some(sidebar.clone());
+        colors.sidebar_foreground = Some(foreground.clone());
+        colors.sidebar_border = Some(border.clone());
+        colors.sidebar_accent = Some(selection.clone());
+        colors.sidebar_accent_foreground = Some(foreground.clone());
+        colors.sidebar_primary = Some(accent.clone());
+        colors.sidebar_primary_foreground = Some(accent_foreground);
+        colors.list = Some(background);
+        colors.list_even = Some(surface.clone());
+        colors.list_head = Some(surface.clone());
+        colors.list_active = Some(selection.clone());
+        colors.list_active_border = Some(accent.clone());
+        colors.list_hover = Some(surface_elevated);
+        colors.selection = Some(selection);
+        colors.title_bar = Some(sidebar.clone());
+        colors.title_bar_border = Some(border.clone());
+        colors.status_bar = Some(sidebar);
+        colors.status_bar_border = Some(border);
+        colors.group_box = Some(surface);
+        colors.group_box_foreground = Some(foreground);
+        colors.group_box_title_foreground = Some(muted_foreground);
+        colors.progress_bar = Some(accent);
         colors.success = Some(SharedString::from(p.success.clone()));
         colors.warning = Some(SharedString::from(p.warning.clone()));
         colors.danger = Some(SharedString::from(p.danger.clone()));
@@ -228,9 +249,6 @@ impl OmarchyColors {
 pub(crate) fn parse_omarchy_colors(contents: &str) -> Option<OmarchyColors> {
     let mut values = BTreeMap::new();
     for raw_line in contents.lines() {
-        let line = raw_line.split('#').next().unwrap_or(raw_line);
-        // Preserve hex strings inside quotes by splitting on `=` first.
-        let _ = line;
         let trimmed = raw_line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
             continue;
@@ -346,15 +364,8 @@ fn palette_from_omarchy(colors: &OmarchyColors, mode: ThemeMode) -> Palette {
     let accent = colors.accent.clone().unwrap_or(fallback.accent);
     let accent_foreground = contrasting_foreground(&accent).to_string();
     let background = colors.background.clone().unwrap_or(fallback.background);
-    let sidebar = colors
-        .dark_background
-        .clone()
-        .or_else(|| colors.darker_background.clone())
-        .unwrap_or(fallback.sidebar);
-    let surface = colors
-        .dark_background
-        .clone()
-        .unwrap_or_else(|| fallback.surface.clone());
+    let sidebar = colors.dark_background.clone().unwrap_or(fallback.sidebar);
+    let surface = colors.dark_background.clone().unwrap_or(fallback.surface);
     let surface_elevated = colors
         .lighter_background
         .clone()
@@ -500,5 +511,52 @@ dark_foreground = "#9ca0b0"
         assert_eq!(contrasting_foreground("#89b4fa"), "#0c0e14");
         assert_eq!(contrasting_foreground("#1e66f5"), "#ffffff");
         assert_eq!(contrasting_foreground("#ffd60a"), "#0c0e14");
+    }
+
+    #[test]
+    fn inferred_mode_uses_background_luminance_when_mode_omitted() {
+        let light =
+            parse_omarchy_colors("background = \"#f5f7fa\"\nforeground = \"#1e2028\"").unwrap();
+        assert_eq!(light.inferred_mode(), ThemeMode::Light);
+
+        let dark =
+            parse_omarchy_colors("background = \"#161822\"\nforeground = \"#e2e5ef\"").unwrap();
+        assert_eq!(dark.inferred_mode(), ThemeMode::Dark);
+    }
+
+    #[test]
+    fn omarchy_colors_path_prefers_state_over_config() {
+        let temp = std::env::temp_dir().join(format!("drmcru-theme-path-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp);
+        let state_dir = temp.join(".local/state/omarchy/current/theme");
+        let config_dir = temp.join(".config/omarchy/current/theme");
+        fs::create_dir_all(&state_dir).unwrap();
+        fs::create_dir_all(&config_dir).unwrap();
+        let config_file = config_dir.join("colors.toml");
+        fs::write(&config_file, "background = \"#111111\"\n").unwrap();
+        assert_eq!(
+            omarchy_colors_path_for_home(&temp).as_deref(),
+            Some(config_file.as_path())
+        );
+
+        let state_file = state_dir.join("colors.toml");
+        fs::write(&state_file, "background = \"#222222\"\n").unwrap();
+        assert_eq!(
+            omarchy_colors_path_for_home(&temp).as_deref(),
+            Some(state_file.as_path())
+        );
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn resolves_radius_clamping_and_rejects_malformed_toml_or_hex() {
+        let resolved = resolve_theme(ThemePreference::Auto, None, Some(42));
+        assert_eq!(resolved.radius, 42);
+        assert_eq!(resolved.to_theme_config().radius_lg, Some(18));
+
+        assert!(parse_omarchy_colors("not a valid line\n# comment only").is_none());
+        assert!(parse_omarchy_colors("background = \"#xyz123\"\n").is_none());
+        assert!(normalize_hex_color("#AABBCC").as_deref() == Some("#aabbcc"));
+        assert!(normalize_hex_color("#123").is_none());
     }
 }

@@ -119,24 +119,57 @@ fn parse_theme_value(value: &str) -> Result<ThemePreference, String> {
 }
 
 pub fn help_text() -> String {
-    [
+    let mut lines = vec![
         format!("drmcru {}", env!("CARGO_PKG_VERSION")),
         "Linux DRM/KMS custom resolution utility".to_string(),
         String::new(),
         "Usage:".to_string(),
-        "  drmcru [OPTIONS]          Start GUI (auto-falls back to TUI on TTY/SSH)".to_string(),
-        "  drmcru demo [OPTIONS]     Preview with synthetic display data".to_string(),
+    ];
+
+    #[cfg(all(feature = "gui", feature = "tui"))]
+    {
+        lines.push(
+            "  drmcru [OPTIONS]          Start GUI (auto-falls back to TUI on TTY/SSH)".to_string(),
+        );
+        lines.push("  drmcru demo [OPTIONS]     Preview with synthetic display data".to_string());
+    }
+    #[cfg(all(feature = "gui", not(feature = "tui")))]
+    {
+        lines.push("  drmcru [OPTIONS]          Start desktop GUI".to_string());
+        lines.push("  drmcru demo [OPTIONS]     Preview with synthetic display data".to_string());
+    }
+    #[cfg(all(not(feature = "gui"), feature = "tui"))]
+    {
+        lines.push("  drmcru [OPTIONS]          Start terminal UI".to_string());
+        lines.push("  drmcru demo [OPTIONS]     Preview with synthetic display data".to_string());
+    }
+    #[cfg(not(any(feature = "gui", feature = "tui")))]
+    {
+        lines.push("  (Built without `gui` or `tui` frontends; use `drmcru doctor`.)".to_string());
+    }
+
+    lines.extend([
         "  drmcru doctor             Print noninteractive diagnostics".to_string(),
         "  drmcru --version          Print version".to_string(),
         "  drmcru --help             Show this help".to_string(),
-        String::new(),
-        "Options:".to_string(),
-        "  --gui                     Require the desktop GUI".to_string(),
-        "  --tui                     Force the terminal UI".to_string(),
-        "  --theme <auto|dark|light> GUI color theme (default: auto; syncs Omarchy when present)"
-            .to_string(),
-    ]
-    .join("\n")
+    ]);
+
+    #[cfg(any(feature = "gui", feature = "tui"))]
+    {
+        lines.push(String::new());
+        lines.push("Options:".to_string());
+        #[cfg(feature = "gui")]
+        lines.push("  --gui                     Require the desktop GUI".to_string());
+        #[cfg(feature = "tui")]
+        lines.push("  --tui                     Force the terminal UI".to_string());
+        #[cfg(feature = "gui")]
+        lines.push(
+            "  --theme <auto|dark|light> GUI color theme (default: auto; syncs Omarchy when present)"
+                .to_string(),
+        );
+    }
+
+    lines.join("\n")
 }
 
 #[cfg(test)]

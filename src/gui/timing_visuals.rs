@@ -6,6 +6,8 @@ use gpui_kit::*;
 pub(crate) enum LinkFit {
     Fits10Bpc,
     Fits8BpcOnly,
+    NeedsDsc,
+    Needs420,
     Exceeds,
 }
 
@@ -25,14 +27,51 @@ pub(crate) struct BandwidthSummary {
     pub(crate) links: Vec<LinkStandardStatus>,
 }
 
+struct LinkStandard {
+    label: &'static str,
+    capacity_gbps: f64,
+    supports_dsc: bool,
+    supports_420: bool,
+}
+
 /// Effective uncompressed RGB link payload capacities (after line coding).
-const LINK_STANDARDS: [(&str, f64); 6] = [
-    ("HDMI 1.4", 8.16),
-    ("HDMI 2.0", 14.40),
-    ("DP 1.2", 17.28),
-    ("DP 1.4", 25.92),
-    ("HDMI 2.1", 42.67),
-    ("DP 2.1", 77.37),
+const LINK_STANDARDS: [LinkStandard; 6] = [
+    LinkStandard {
+        label: "HDMI 1.4",
+        capacity_gbps: 8.16,
+        supports_dsc: false,
+        supports_420: false,
+    },
+    LinkStandard {
+        label: "HDMI 2.0",
+        capacity_gbps: 14.40,
+        supports_dsc: false,
+        supports_420: true,
+    },
+    LinkStandard {
+        label: "DP 1.2",
+        capacity_gbps: 17.28,
+        supports_dsc: false,
+        supports_420: true,
+    },
+    LinkStandard {
+        label: "DP 1.4",
+        capacity_gbps: 25.92,
+        supports_dsc: true,
+        supports_420: true,
+    },
+    LinkStandard {
+        label: "HDMI 2.1",
+        capacity_gbps: 42.67,
+        supports_dsc: true,
+        supports_420: true,
+    },
+    LinkStandard {
+        label: "DP 2.1",
+        capacity_gbps: 77.37,
+        supports_dsc: true,
+        supports_420: true,
+    },
 ];
 
 pub(crate) fn compute_bandwidth_summary(timing: &TimingDescriptor) -> BandwidthSummary {
@@ -52,15 +91,22 @@ pub(crate) fn compute_bandwidth_summary(timing: &TimingDescriptor) -> BandwidthS
 
     let links = LINK_STANDARDS
         .iter()
-        .map(|&(label, capacity_gbps)| {
-            let fit = if gbps_10bpc <= capacity_gbps {
+        .map(|std| {
+            let fit = if gbps_10bpc <= std.capacity_gbps {
                 LinkFit::Fits10Bpc
-            } else if gbps_8bpc <= capacity_gbps {
+            } else if gbps_8bpc <= std.capacity_gbps {
                 LinkFit::Fits8BpcOnly
+            } else if std.supports_dsc && gbps_8bpc <= std.capacity_gbps * 3.0 {
+                LinkFit::NeedsDsc
+            } else if std.supports_420 && gbps_8bpc * 0.5 <= std.capacity_gbps {
+                LinkFit::Needs420
             } else {
                 LinkFit::Exceeds
             };
-            LinkStandardStatus { label, fit }
+            LinkStandardStatus {
+                label: std.label,
+                fit,
+            }
         })
         .collect();
 
@@ -91,46 +137,44 @@ fn split_axis(
     sync: u16,
     back: u16,
     min_blank_frac: f32,
-) -> (f32, f32, f32, f32) {
-    let total = f32::from(active) + f32::from(front) + f32::from(sync) + f32::from(back);
-    if total <= 0.0 {
-        return (0.72, 0.09, 0.09, 0.10);
+) -> (f32, f32, f32) {
+    let blank_sum = f32::from(front) + f32::from(sync) + f32::from(back);
+    if blank_sum <= 0.0 {
+        return (1.0, 0.0, 0.0);
     }
-    let raw_blank = (f32::from(front) + f32::from(sync) + f32::from(back)) / total;
+    let total = f32::from(active) + blank_sum;
+    if total <= 0.0 {
+        return (1.0, 0.0, 0.0);
+    }
+    let raw_blank = blank_sum / total;
     let blank_frac = raw_blank.clamp(min_blank_frac, 0.42);
     let active_frac = 1.0 - blank_frac;
 
-    let blank_sum = f32::from(front) + f32::from(sync) + f32::from(back);
-    let (f_w, s_w, b_w) = if blank_sum > 0.0 {
-        // Keep each non-zero blanking segment readable.
-        let raw_f = f32::from(front) / blank_sum;
-        let raw_s = f32::from(sync) / blank_sum;
-        let raw_b = f32::from(back) / blank_sum;
-        let adj_f = if front > 0 { raw_f.max(0.16) } else { 0.0 };
-        let adj_s = if sync > 0 { raw_s.max(0.18) } else { 0.0 };
-        let adj_b = if back > 0 { raw_b.max(0.16) } else { 0.0 };
-        let sum = (adj_f + adj_s + adj_b).max(1.0e-5);
-        (
-            blank_frac * (adj_f / sum),
-            blank_frac * (adj_s / sum),
-            blank_frac * (adj_b / sum),
-        )
-    } else {
-        (blank_frac / 3.0, blank_frac / 3.0, blank_frac / 3.0)
-    };
+    // Keep each non-zero blanking segment readable.
+    let raw_f = f32::from(front) / blank_sum;
+    let raw_s = f32::from(sync) / blank_sum;
+    let raw_b = f32::from(back) / blank_sum;
+    let adj_f = if front > 0 { raw_f.max(0.16) } else { 0.0 };
+    let adj_s = if sync > 0 { raw_s.max(0.18) } else { 0.0 };
+    let adj_b = if back > 0 { raw_b.max(0.16) } else { 0.0 };
+    let sum = (adj_f + adj_s + adj_b).max(1.0e-5);
 
-    (active_frac, f_w, s_w, b_w)
+    (
+        active_frac,
+        blank_frac * (adj_f / sum),
+        blank_frac * (adj_s / sum),
+    )
 }
 
 fn diagram_layout(timing: &TimingDescriptor) -> DiagramLayout {
-    let (h_active_frac, h_front_frac, h_sync_frac, _h_back_frac) = split_axis(
+    let (h_active_frac, h_front_frac, h_sync_frac) = split_axis(
         timing.h_active,
         timing.h_front_porch,
         timing.h_sync_width,
         timing.h_back_porch,
         0.26,
     );
-    let (v_active_frac, v_front_frac, v_sync_frac, _v_back_frac) = split_axis(
+    let (v_active_frac, v_front_frac, v_sync_frac) = split_axis(
         timing.v_active,
         timing.v_front_porch,
         timing.v_sync_width,
@@ -197,6 +241,9 @@ pub(crate) fn render_timing_diagram(
             let y0 = bounds.origin.y;
             let w = bounds.size.width;
             let h = bounds.size.height;
+            if w <= px(0.0) || h <= px(0.0) {
+                return;
+            }
 
             let aw = w * layout.h_active_frac;
             let hfw = w * layout.h_front_frac;
@@ -246,25 +293,29 @@ pub(crate) fn render_timing_diagram(
             ));
 
             // Sync polarity pulse accent ticks along sync channels
-            let h_sync_line_y = if h_sync_positive {
-                y0 + px(3.0)
-            } else {
-                y0 + ah - px(5.0)
-            };
-            window.paint_quad(fill(
-                Bounds::new(point(x0 + aw + hfw, h_sync_line_y), size(hsw, px(2.0))),
-                theme_sync_stroke(sync_fill),
-            ));
+            if ah > px(8.0) && hsw > px(0.0) {
+                let h_sync_line_y = if h_sync_positive {
+                    y0 + px(3.0)
+                } else {
+                    y0 + ah - px(5.0)
+                };
+                window.paint_quad(fill(
+                    Bounds::new(point(x0 + aw + hfw, h_sync_line_y), size(hsw, px(2.0))),
+                    theme_sync_stroke(sync_fill),
+                ));
+            }
 
-            let v_sync_line_x = if v_sync_positive {
-                x0 + px(3.0)
-            } else {
-                x0 + aw - px(5.0)
-            };
-            window.paint_quad(fill(
-                Bounds::new(point(v_sync_line_x, y0 + ah + vfh), size(px(2.0), vsh)),
-                theme_sync_stroke(sync_fill),
-            ));
+            if aw > px(8.0) && vsh > px(0.0) {
+                let v_sync_line_x = if v_sync_positive {
+                    x0 + px(3.0)
+                } else {
+                    x0 + aw - px(5.0)
+                };
+                window.paint_quad(fill(
+                    Bounds::new(point(v_sync_line_x, y0 + ah + vfh), size(px(2.0), vsh)),
+                    theme_sync_stroke(sync_fill),
+                ));
+            }
 
             // Active area with crisp border
             window.paint_quad(quad(
@@ -328,6 +379,7 @@ pub(crate) fn render_timing_diagram(
                         .left_0()
                         .w(relative(layout.h_active_frac))
                         .h(relative(layout.v_active_frac))
+                        .overflow_hidden()
                         .flex()
                         .flex_col()
                         .items_center()
@@ -390,6 +442,7 @@ pub(crate) fn render_bandwidth_card(
 
     let metrics_row = h_flex()
         .w_full()
+        .flex_wrap()
         .gap(px(12.0))
         .child(metric_cell(
             "PIXEL CLOCK",
@@ -429,7 +482,9 @@ pub(crate) fn render_bandwidth_card(
                 let (bg, text, suffix) = match link.fit {
                     LinkFit::Fits10Bpc => (success.opacity(0.18), success, "✓"),
                     LinkFit::Fits8BpcOnly => (warning.opacity(0.20), warning, "8bpc"),
-                    LinkFit::Exceeds => (danger.opacity(0.16), muted, "DSC"),
+                    LinkFit::NeedsDsc => (warning.opacity(0.16), warning, "DSC"),
+                    LinkFit::Needs420 => (warning.opacity(0.16), warning, "4:2:0"),
+                    LinkFit::Exceeds => (danger.opacity(0.16), danger, "✗"),
                 };
                 div()
                     .px(px(7.0))
@@ -552,14 +607,22 @@ pub(crate) fn render_scanout_card(
                 .w_full()
                 .gap(px(12.0))
                 .child(metric_cell(
-                    "FRAME TIME",
+                    if timing.interlaced {
+                        "FIELD TIME"
+                    } else {
+                        "FRAME TIME"
+                    },
                     format!("{:.2} ms", summary.frame_time_ms),
                     &mono,
                     fg,
                     muted,
                 ))
                 .child(metric_cell(
-                    "ACTIVE SCANOUT",
+                    if timing.interlaced {
+                        "ACTIVE FIELD"
+                    } else {
+                        "ACTIVE SCANOUT"
+                    },
                     format!("{:.2} ms", summary.active_scanout_ms),
                     &mono,
                     fg,
@@ -599,6 +662,7 @@ fn metric_cell(
 ) -> impl IntoElement + use<> {
     v_flex()
         .flex_1()
+        .min_w(px(95.0))
         .gap(px(2.0))
         .child(
             div()
@@ -646,8 +710,53 @@ mod tests {
         .unwrap();
         let high_summary = compute_bandwidth_summary(&qhd_high);
         assert_eq!(high_summary.links[0].fit, LinkFit::Exceeds);
-        assert_eq!(high_summary.links[1].fit, LinkFit::Exceeds);
+        assert_eq!(high_summary.links[1].fit, LinkFit::Needs420);
+        assert_eq!(high_summary.links[2].fit, LinkFit::Needs420);
+        assert_eq!(high_summary.links[3].fit, LinkFit::Fits8BpcOnly);
         assert_eq!(high_summary.links[4].fit, LinkFit::Fits10Bpc);
+    }
+
+    #[test]
+    fn non_dsc_links_never_report_dsc_and_zero_blanking_collapses() {
+        let mut zero_blank = cvt_reduced_blanking(CvtRequest {
+            width: 3840,
+            height: 2160,
+            refresh_hz: 120.0,
+            interlaced: false,
+        })
+        .unwrap();
+        let summary = compute_bandwidth_summary(&zero_blank);
+        assert_eq!(summary.links[0].fit, LinkFit::Exceeds);
+        assert_eq!(summary.links[1].fit, LinkFit::Needs420);
+        assert_eq!(summary.links[2].fit, LinkFit::Needs420);
+        assert_eq!(summary.links[3].fit, LinkFit::NeedsDsc);
+
+        zero_blank.h_front_porch = 0;
+        zero_blank.h_sync_width = 0;
+        zero_blank.h_back_porch = 0;
+        zero_blank.v_front_porch = 0;
+        zero_blank.v_sync_width = 0;
+        zero_blank.v_back_porch = 0;
+        let layout = diagram_layout(&zero_blank);
+        assert_eq!(layout.h_active_frac, 1.0);
+        assert_eq!(layout.h_front_frac, 0.0);
+        assert_eq!(layout.v_active_frac, 1.0);
+        assert_eq!(layout.v_sync_frac, 0.0);
+    }
+
+    #[test]
+    fn interlaced_scanout_computes_field_timing() {
+        let mut interlaced = cvt_reduced_blanking(CvtRequest {
+            width: 1920,
+            height: 1080,
+            refresh_hz: 60.0,
+            interlaced: false,
+        })
+        .unwrap();
+        interlaced.interlaced = true;
+        let scanout = super::compute_scanout_summary(&interlaced);
+        assert!(scanout.frame_time_ms > 0.0);
+        assert!(scanout.active_scanout_ms + scanout.vbi_window_ms > 0.0);
     }
 
     #[test]

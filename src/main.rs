@@ -1,5 +1,9 @@
+#![cfg_attr(not(any(feature = "gui", feature = "tui")), allow(dead_code))]
+
+#[cfg(any(feature = "gui", feature = "tui"))]
 mod app;
 mod cli;
+#[cfg(any(feature = "gui", feature = "tui", test))]
 mod demo;
 mod discovery;
 mod doctor;
@@ -18,7 +22,9 @@ mod validation;
 mod workspace;
 
 use anyhow::Result;
-use cli::{Command, FrontendPreference, LaunchOptions};
+#[cfg(any(feature = "gui", feature = "tui"))]
+use cli::FrontendPreference;
+use cli::{Command, LaunchOptions};
 
 fn main() -> Result<()> {
     match cli::parse_env_args() {
@@ -40,24 +46,85 @@ fn main() -> Result<()> {
 }
 
 fn run_interactive(options: LaunchOptions) -> Result<()> {
-    let monitors = if options.demo {
-        demo::monitors()?
-    } else {
-        discovery::discover_monitors()?
-    };
+    #[cfg(not(any(feature = "gui", feature = "tui")))]
+    {
+        let _ = options;
+        anyhow::bail!(
+            "this drmcru binary was built without `gui` or `tui` features; run `drmcru doctor` instead"
+        );
+    }
 
-    match options.frontend {
-        FrontendPreference::Tui => run_tui(monitors),
-        FrontendPreference::Gui => run_gui(monitors, options),
-        FrontendPreference::Auto => run_auto(monitors, options),
+    #[cfg(any(feature = "gui", feature = "tui"))]
+    {
+        preflight_frontend(&options)?;
+
+        let monitors = if options.demo {
+            demo::monitors()?
+        } else {
+            discovery::discover_monitors()?
+        };
+
+        match options.frontend {
+            FrontendPreference::Tui => run_tui(monitors),
+            FrontendPreference::Gui => run_gui(monitors, options),
+            FrontendPreference::Auto => run_auto(monitors, options),
+        }
     }
 }
 
+#[cfg(any(feature = "gui", feature = "tui"))]
+fn preflight_frontend(options: &LaunchOptions) -> Result<()> {
+    match options.frontend {
+        FrontendPreference::Tui => {
+            #[cfg(not(feature = "tui"))]
+            anyhow::bail!(
+                "this drmcru binary was built without the `tui` feature; run `drmcru --gui` or install a TUI-enabled build"
+            );
+            #[cfg(feature = "tui")]
+            Ok(())
+        }
+        FrontendPreference::Gui => {
+            #[cfg(not(feature = "gui"))]
+            anyhow::bail!(
+                "this drmcru binary was built without the `gui` feature; run `drmcru --tui` or install a GUI-enabled build"
+            );
+            #[cfg(feature = "gui")]
+            gui::preflight_gui()
+        }
+        FrontendPreference::Auto => {
+            #[cfg(all(feature = "gui", not(feature = "tui")))]
+            {
+                gui::preflight_gui()
+            }
+            #[cfg(not(all(feature = "gui", not(feature = "tui"))))]
+            Ok(())
+        }
+    }
+}
+
+#[cfg(any(feature = "gui", feature = "tui"))]
 fn run_auto(monitors: Vec<models::Monitor>, options: LaunchOptions) -> Result<()> {
     #[cfg(feature = "gui")]
     {
         match gui::preflight_gui() {
-            Ok(()) => gui::run(monitors, options),
+            Ok(()) => {
+                #[cfg(feature = "tui")]
+                {
+                    match gui::run(monitors.clone(), options) {
+                        Ok(()) => Ok(()),
+                        Err(reason) => {
+                            eprintln!(
+                                "Notice: GUI failed to open ({reason}); falling back to TUI."
+                            );
+                            tui::App::new(monitors).run()
+                        }
+                    }
+                }
+                #[cfg(not(feature = "tui"))]
+                {
+                    gui::run(monitors, options)
+                }
+            }
             Err(reason) => {
                 #[cfg(feature = "tui")]
                 {
@@ -80,20 +147,12 @@ fn run_auto(monitors: Vec<models::Monitor>, options: LaunchOptions) -> Result<()
         let _ = options;
         tui::App::new(monitors).run()
     }
-
-    #[cfg(all(not(feature = "gui"), not(feature = "tui")))]
-    {
-        let _ = (monitors, options);
-        anyhow::bail!(
-            "this drmcru binary was built without `gui` or `tui` features; run `drmcru doctor` instead"
-        );
-    }
 }
 
+#[cfg(any(feature = "gui", feature = "tui"))]
 fn run_gui(monitors: Vec<models::Monitor>, options: LaunchOptions) -> Result<()> {
     #[cfg(feature = "gui")]
     {
-        gui::preflight_gui()?;
         gui::run(monitors, options)
     }
 
@@ -106,6 +165,7 @@ fn run_gui(monitors: Vec<models::Monitor>, options: LaunchOptions) -> Result<()>
     }
 }
 
+#[cfg(any(feature = "gui", feature = "tui"))]
 fn run_tui(monitors: Vec<models::Monitor>) -> Result<()> {
     #[cfg(feature = "tui")]
     {

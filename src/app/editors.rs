@@ -272,6 +272,7 @@ pub(crate) struct DetailedResolutionEditor {
     v_sync_positive: bool,
     interlaced: bool,
     preset: TimingPreset,
+    pub(crate) error: String,
     pub(crate) active_field: EditorField,
     pub(crate) mode: EditorMode,
 }
@@ -306,6 +307,7 @@ impl DetailedResolutionEditor {
             source_note: None,
             manual_lock: ManualTimingLock::PixelClock,
             preset: TimingPreset::Manual,
+            error: String::new(),
             active_field: EditorField::Width,
             mode,
         }
@@ -517,27 +519,7 @@ impl DetailedResolutionEditor {
     }
 
     pub(crate) fn active_input_mut(&mut self) -> &mut TextInput {
-        match self.active_field {
-            EditorField::Width => &mut self.h_active,
-            EditorField::Height => &mut self.v_active,
-            EditorField::HFront => &mut self.h_front,
-            EditorField::HSync => &mut self.h_sync,
-            EditorField::HBack => &mut self.h_back,
-            EditorField::HBlanking => &mut self.h_blanking,
-            EditorField::HTotal => &mut self.h_total,
-            EditorField::VFront => &mut self.v_front,
-            EditorField::VSync => &mut self.v_sync,
-            EditorField::VBack => &mut self.v_back,
-            EditorField::VBlanking => &mut self.v_blanking,
-            EditorField::VTotal => &mut self.v_total,
-            EditorField::HRate => &mut self.h_rate,
-            EditorField::PixelClock => &mut self.pixel_clock,
-            EditorField::Refresh => &mut self.refresh_hint,
-            EditorField::Preset
-            | EditorField::HPolarity
-            | EditorField::VPolarity
-            | EditorField::Interlaced => &mut self.refresh_hint,
-        }
+        self.input_mut(self.active_field)
     }
 
     pub(crate) fn next_field(&mut self) {
@@ -656,6 +638,7 @@ impl DetailedResolutionEditor {
     }
 
     pub(crate) fn toggle_field(&mut self, field: EditorField) -> bool {
+        self.error.clear();
         match field {
             EditorField::Preset => self.cycle_preset(1),
             EditorField::HPolarity => {
@@ -673,7 +656,7 @@ impl DetailedResolutionEditor {
                 if self.preset != TimingPreset::Manual {
                     self.apply_preset_to_fields(None);
                 } else {
-                    self.update_rate_fields_from_pixel_clock(EditorField::Interlaced);
+                    self.recalculate_rates_for_manual_lock(EditorField::Interlaced);
                     self.refresh_base_timing();
                 }
             }
@@ -689,9 +672,14 @@ impl DetailedResolutionEditor {
 
     #[cfg(feature = "gui")]
     pub(crate) fn set_preset(&mut self, preset: TimingPreset) {
+        self.error.clear();
         self.preset = preset;
         if self.preset != TimingPreset::Manual {
             self.apply_preset_to_fields(None);
+        } else {
+            self.sync_aggregate_fields();
+            self.update_rate_fields_from_pixel_clock(EditorField::Preset);
+            self.refresh_base_timing();
         }
     }
 
@@ -737,12 +725,14 @@ impl DetailedResolutionEditor {
 
     #[cfg(any(feature = "gui", test))]
     pub(crate) fn revert(&mut self) {
+        self.error.clear();
         let initial = self.initial_timing.clone();
         self.load_timing(&initial);
     }
 
     #[cfg(any(feature = "gui", test))]
     pub(crate) fn load_timing(&mut self, timing: &TimingDescriptor) {
+        self.error.clear();
         self.preset = TimingPreset::Manual;
         self.set_timing_fields(timing, None);
         self.refresh_hint
@@ -751,24 +741,80 @@ impl DetailedResolutionEditor {
     }
 
     #[cfg(feature = "gui")]
+    pub(crate) fn requested_refresh_hz(&self) -> Option<f64> {
+        self.refresh_hint
+            .buffer
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|hz| hz.is_finite() && *hz > 0.0)
+            .or_else(|| self.timing().ok()?.refresh_hz())
+    }
+
+    #[cfg(feature = "gui")]
     pub(crate) fn set_refresh_hz(&mut self, refresh_hz: f64) {
         if !refresh_hz.is_finite() || refresh_hz <= 0.0 {
             return;
         }
+        self.error.clear();
         self.refresh_hint.set(format_refresh_hint(refresh_hz));
         self.after_text_edit(EditorField::Refresh);
     }
 
-    #[cfg(feature = "gui")]
+    #[cfg(any(feature = "gui", test))]
     pub(crate) fn max_refresh_for_clock_khz(&self, max_clock_khz: u32) -> Option<f64> {
-        let (h_total, v_total) = self.totals_from_fields()?;
-        let denom = f64::from(h_total) * f64::from(v_total);
-        if denom <= 0.0 {
-            return None;
+        match self.preset {
+            TimingPreset::Manual => {
+                let (h_total, v_total) = self.totals_from_fields()?;
+                let denom = f64::from(h_total) * f64::from(v_total);
+                if denom <= 0.0 {
+                    return None;
+                }
+                let multiplier = if self.interlaced { 2000.0 } else { 1000.0 };
+                let mut hz = (f64::from(max_clock_khz) * multiplier / denom).floor();
+                while hz >= 1.0 {
+                    let clk = (denom * hz / multiplier).round() as u32;
+                    if clk <= max_clock_khz {
+                        return Some(hz);
+                    }
+                    hz -= 1.0;
+                }
+                None
+            }
+            // QFT anchors pixel clock to base_timing, so raising refresh shrinks VTotal.
+            TimingPreset::VerticalTotal => None,
+            preset => {
+                let width = self.parse_u16(EditorField::Width, "").ok()?;
+                let height = self.parse_u16(EditorField::Height, "").ok()?;
+                let fits = |hz: u32| -> bool {
+                    timing_for_preset(
+                        preset,
+                        CvtRequest {
+                            width,
+                            height,
+                            refresh_hz: f64::from(hz),
+                            interlaced: self.interlaced,
+                        },
+                        Some(&self.base_timing),
+                    )
+                    .is_ok_and(|t| t.pixel_clock_khz <= max_clock_khz)
+                };
+                if !fits(1) {
+                    return None;
+                }
+                let mut lo = 1u32;
+                let mut hi = 1000u32;
+                while lo < hi {
+                    let mid = lo + (hi - lo).div_ceil(2);
+                    if fits(mid) {
+                        lo = mid;
+                    } else {
+                        hi = mid - 1;
+                    }
+                }
+                Some(f64::from(lo))
+            }
         }
-        let multiplier = if self.interlaced { 2000.0 } else { 1000.0 };
-        let hz = (f64::from(max_clock_khz) * multiplier / denom).floor();
-        (hz >= 1.0).then_some(hz)
     }
 
     #[cfg(feature = "gui")]
@@ -776,9 +822,11 @@ impl DetailedResolutionEditor {
         if !field.is_text_field() {
             return;
         }
+        self.error.clear();
+        let trimmed = value.trim();
         let normalized = match field {
-            EditorField::HRate | EditorField::Refresh => value.replace(',', "."),
-            _ => value,
+            EditorField::HRate | EditorField::Refresh => trimmed.replace(',', "."),
+            _ => trimmed.to_string(),
         };
         self.active_field = field;
         self.input_mut(field).set(normalized);
@@ -793,6 +841,7 @@ impl DetailedResolutionEditor {
     }
 
     pub(crate) fn after_text_edit(&mut self, field: EditorField) {
+        self.error.clear();
         if self.preset != TimingPreset::Manual
             && matches!(
                 field,
@@ -840,24 +889,44 @@ impl DetailedResolutionEditor {
                 self.set_pixel_clock_from_refresh();
             }
             EditorField::HFront | EditorField::HSync => {
-                if self.manual_lock == ManualTimingLock::Totals && self.set_h_back_from_total() {
-                    self.sync_horizontal_totals(Some(EditorField::HTotal));
+                if self.manual_lock == ManualTimingLock::Totals {
+                    if self.set_h_back_from_total() {
+                        self.sync_horizontal_totals(Some(EditorField::HTotal));
+                    }
                 } else {
                     self.sync_aggregate_fields();
                     self.recalculate_rates_for_manual_lock(field);
                 }
             }
             EditorField::VFront | EditorField::VSync => {
-                if self.manual_lock == ManualTimingLock::Totals && self.set_v_back_from_total() {
-                    self.sync_vertical_totals(Some(EditorField::VTotal));
+                if self.manual_lock == ManualTimingLock::Totals {
+                    if self.set_v_back_from_total() {
+                        self.sync_vertical_totals(Some(EditorField::VTotal));
+                    }
                 } else {
                     self.sync_aggregate_fields();
                     self.recalculate_rates_for_manual_lock(field);
                 }
             }
-            EditorField::HBack | EditorField::VBack => {
-                self.sync_aggregate_fields();
-                self.recalculate_rates_for_manual_lock(field);
+            EditorField::HBack => {
+                if self.manual_lock == ManualTimingLock::Totals {
+                    if self.set_h_front_from_total() {
+                        self.sync_horizontal_totals(Some(EditorField::HTotal));
+                    }
+                } else {
+                    self.sync_aggregate_fields();
+                    self.recalculate_rates_for_manual_lock(field);
+                }
+            }
+            EditorField::VBack => {
+                if self.manual_lock == ManualTimingLock::Totals {
+                    if self.set_v_front_from_total() {
+                        self.sync_vertical_totals(Some(EditorField::VTotal));
+                    }
+                } else {
+                    self.sync_aggregate_fields();
+                    self.recalculate_rates_for_manual_lock(field);
+                }
             }
             EditorField::PixelClock => {
                 self.sync_aggregate_fields();
@@ -980,10 +1049,13 @@ impl DetailedResolutionEditor {
         let Ok(blanking) = self.h_blanking.buffer.parse::<u32>() else {
             return false;
         };
-        let Some((_, front, sync, _)) = self.horizontal_parts() else {
+        let Ok(front) = self.h_front.buffer.parse::<u16>() else {
             return false;
         };
-        let Some(back) = blanking.checked_sub(front + sync) else {
+        let Ok(sync) = self.h_sync.buffer.parse::<u16>() else {
+            return false;
+        };
+        let Some(back) = blanking.checked_sub(u32::from(front) + u32::from(sync)) else {
             return false;
         };
         self.h_back.set(back.min(u32::from(u16::MAX)).to_string());
@@ -994,13 +1066,41 @@ impl DetailedResolutionEditor {
         let Ok(total) = self.h_total.buffer.parse::<u32>() else {
             return false;
         };
-        let Some((active, front, sync, _)) = self.horizontal_parts() else {
+        let Ok(active) = self.h_active.buffer.parse::<u16>() else {
             return false;
         };
-        let Some(back) = total.checked_sub(active + front + sync) else {
+        let Ok(front) = self.h_front.buffer.parse::<u16>() else {
+            return false;
+        };
+        let Ok(sync) = self.h_sync.buffer.parse::<u16>() else {
+            return false;
+        };
+        let Some(back) = total.checked_sub(u32::from(active) + u32::from(front) + u32::from(sync))
+        else {
             return false;
         };
         self.h_back.set(back.min(u32::from(u16::MAX)).to_string());
+        true
+    }
+
+    fn set_h_front_from_total(&mut self) -> bool {
+        let Ok(total) = self.h_total.buffer.parse::<u32>() else {
+            return false;
+        };
+        let Ok(active) = self.h_active.buffer.parse::<u16>() else {
+            return false;
+        };
+        let Ok(sync) = self.h_sync.buffer.parse::<u16>() else {
+            return false;
+        };
+        let Ok(back) = self.h_back.buffer.parse::<u16>() else {
+            return false;
+        };
+        let Some(front) = total.checked_sub(u32::from(active) + u32::from(sync) + u32::from(back))
+        else {
+            return false;
+        };
+        self.h_front.set(front.min(u32::from(u16::MAX)).to_string());
         true
     }
 
@@ -1008,10 +1108,13 @@ impl DetailedResolutionEditor {
         let Ok(blanking) = self.v_blanking.buffer.parse::<u32>() else {
             return false;
         };
-        let Some((_, front, sync, _)) = self.vertical_parts() else {
+        let Ok(front) = self.v_front.buffer.parse::<u16>() else {
             return false;
         };
-        let Some(back) = blanking.checked_sub(front + sync) else {
+        let Ok(sync) = self.v_sync.buffer.parse::<u16>() else {
+            return false;
+        };
+        let Some(back) = blanking.checked_sub(u32::from(front) + u32::from(sync)) else {
             return false;
         };
         self.v_back.set(back.min(u32::from(u16::MAX)).to_string());
@@ -1022,13 +1125,41 @@ impl DetailedResolutionEditor {
         let Ok(total) = self.v_total.buffer.parse::<u32>() else {
             return false;
         };
-        let Some((active, front, sync, _)) = self.vertical_parts() else {
+        let Ok(active) = self.v_active.buffer.parse::<u16>() else {
             return false;
         };
-        let Some(back) = total.checked_sub(active + front + sync) else {
+        let Ok(front) = self.v_front.buffer.parse::<u16>() else {
+            return false;
+        };
+        let Ok(sync) = self.v_sync.buffer.parse::<u16>() else {
+            return false;
+        };
+        let Some(back) = total.checked_sub(u32::from(active) + u32::from(front) + u32::from(sync))
+        else {
             return false;
         };
         self.v_back.set(back.min(u32::from(u16::MAX)).to_string());
+        true
+    }
+
+    fn set_v_front_from_total(&mut self) -> bool {
+        let Ok(total) = self.v_total.buffer.parse::<u32>() else {
+            return false;
+        };
+        let Ok(active) = self.v_active.buffer.parse::<u16>() else {
+            return false;
+        };
+        let Ok(sync) = self.v_sync.buffer.parse::<u16>() else {
+            return false;
+        };
+        let Ok(back) = self.v_back.buffer.parse::<u16>() else {
+            return false;
+        };
+        let Some(front) = total.checked_sub(u32::from(active) + u32::from(sync) + u32::from(back))
+        else {
+            return false;
+        };
+        self.v_front.set(front.min(u32::from(u16::MAX)).to_string());
         true
     }
 
@@ -1117,6 +1248,7 @@ pub(crate) struct StandardResolutionEditor {
     width: TextInput,
     height: TextInput,
     refresh: TextInput,
+    pub(crate) error: String,
     pub(crate) active_field: EditorField,
     pub(crate) mode: StandardEditorMode,
 }
@@ -1127,6 +1259,7 @@ impl StandardResolutionEditor {
             width: TextInput::new(timing.width.to_string()),
             height: TextInput::new(timing.height.to_string()),
             refresh: TextInput::new(timing.refresh_hz.to_string()),
+            error: String::new(),
             active_field: EditorField::Width,
             mode,
         }
@@ -1266,15 +1399,18 @@ impl StandardResolutionEditor {
 
     #[cfg(feature = "gui")]
     pub(crate) fn set_field_text(&mut self, field: EditorField, value: String) {
+        self.error.clear();
+        let trimmed = value.trim().to_string();
         match field {
-            EditorField::Width => self.width.set(value),
-            EditorField::Height => self.height.set(value),
-            EditorField::Refresh => self.refresh.set(value),
+            EditorField::Width => self.width.set(trimmed),
+            EditorField::Height => self.height.set(trimmed),
+            EditorField::Refresh => self.refresh.set(trimmed),
             _ => {}
         }
     }
 
     pub(crate) fn insert_char(&mut self, value: char) {
+        self.error.clear();
         if value.is_ascii_digit() {
             self.active_input_mut().insert(value);
         }
@@ -1780,5 +1916,51 @@ mod tests {
 
         assert_eq!(input.cursor, "é".len());
         assert!(input.buffer.is_char_boundary(input.cursor));
+    }
+
+    #[test]
+    fn lock_totals_survives_transient_overshoot_and_preset_max_refresh_stays_within_clock() {
+        let initial = crate::timings::cvt_reduced_blanking(CvtRequest {
+            width: 1920,
+            height: 1080,
+            refresh_hz: 60.0,
+            interlaced: false,
+        })
+        .unwrap();
+        let mut editor = DetailedResolutionEditor::from_timing(initial.clone(), EditorMode::Add);
+        editor.set_manual_lock(ManualTimingLock::Totals);
+
+        // Typing a transient overshoot (e.g. "548" while replacing "48" -> "56") must NOT corrupt HTotal.
+        editor.input_mut(EditorField::HFront).set("548".to_string());
+        editor.after_text_edit(EditorField::HFront);
+        assert_eq!(
+            editor.input(EditorField::HTotal).buffer,
+            initial.h_total().to_string()
+        );
+        editor.input_mut(EditorField::HFront).set("56".to_string());
+        editor.after_text_edit(EditorField::HFront);
+        let after = editor.timing().unwrap();
+        assert_eq!(after.h_total(), initial.h_total());
+        assert_eq!(after.h_back_porch, initial.h_back_porch - 8);
+
+        // Preset max_refresh_for_clock_khz must not overshoot 655.35 MHz in CVT-RB.
+        editor.preset = TimingPreset::CvtRbStandard;
+        let max_hz = editor.max_refresh_for_clock_khz(655_350).unwrap();
+        let at_max = timing_for_preset(
+            TimingPreset::CvtRbStandard,
+            CvtRequest {
+                width: 1920,
+                height: 1080,
+                refresh_hz: max_hz,
+                interlaced: false,
+            },
+            None,
+        )
+        .unwrap();
+        assert!(at_max.pixel_clock_khz <= 655_350);
+
+        // QFT returns None for max_refresh_for_clock_khz.
+        editor.preset = TimingPreset::VerticalTotal;
+        assert_eq!(editor.max_refresh_for_clock_khz(655_350), None);
     }
 }

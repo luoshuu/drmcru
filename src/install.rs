@@ -1,8 +1,8 @@
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
@@ -1028,6 +1028,54 @@ pub fn uninstall(plan: &UninstallPlan) -> Result<InstallReport, InstallError> {
     run_privileged_script(&build_uninstall_script(plan))
 }
 
+fn create_unlinked_capture_file(prefix: &str) -> Result<fs::File, InstallError> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let pid = std::process::id();
+    let mut last_error = None;
+
+    for attempt in 0..100 {
+        let path = std::env::temp_dir().join(format!("{prefix}-{pid}-{now}-{attempt}.log"));
+        match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(file) => {
+                // Immediately unlink so no temp file remains on disk even on crash/quit.
+                let _ = fs::remove_file(&path);
+                return Ok(file);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                last_error = Some(error);
+            }
+            Err(error) => return Err(InstallError::ScriptWrite(error)),
+        }
+    }
+
+    Err(InstallError::ScriptWrite(last_error.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not create unique temporary capture file",
+        )
+    })))
+}
+
+fn read_capture_file(file: &mut fs::File) -> String {
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return String::new();
+    }
+    let mut bytes = Vec::new();
+    if file.read_to_end(&mut bytes).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&bytes).to_string()
+}
+
 fn run_privileged_script(script: &str) -> Result<InstallReport, InstallError> {
     if Command::new("pkexec")
         .arg("--version")
@@ -1039,32 +1087,58 @@ fn run_privileged_script(script: &str) -> Result<InstallReport, InstallError> {
     }
 
     let script_path = write_temp_install_script(script)?;
+    let mut stdout_file = match create_unlinked_capture_file("drmcru-stdout") {
+        Ok(file) => file,
+        Err(error) => {
+            let _ = std::fs::remove_file(&script_path);
+            return Err(error);
+        }
+    };
+    let mut stderr_file = match create_unlinked_capture_file("drmcru-stderr") {
+        Ok(file) => file,
+        Err(error) => {
+            let _ = std::fs::remove_file(&script_path);
+            return Err(error);
+        }
+    };
 
-    // Run via pkexec
-    let result = Command::new("pkexec")
+    let stdout_stdio = stdout_file.try_clone().map_err(|error| {
+        let _ = std::fs::remove_file(&script_path);
+        InstallError::Launch(error)
+    })?;
+    let stderr_stdio = stderr_file.try_clone().map_err(|error| {
+        let _ = std::fs::remove_file(&script_path);
+        InstallError::Launch(error)
+    })?;
+
+    // Run via pkexec with unlinked file descriptors so quitting drmcru mid-apply
+    // never sends SIGPIPE to the privileged transaction.
+    let status = Command::new("pkexec")
         .arg("bash")
         .arg(&script_path)
-        .output();
+        .stdout(Stdio::from(stdout_stdio))
+        .stderr(Stdio::from(stderr_stdio))
+        .status();
 
     // Clean up even when pkexec cannot be launched.
     let _ = std::fs::remove_file(&script_path);
-    let result = result.map_err(InstallError::Launch)?;
+    let status = status.map_err(InstallError::Launch)?;
 
-    let stdout = String::from_utf8_lossy(&result.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&result.stderr).to_string();
+    let stdout = read_capture_file(&mut stdout_file);
+    let stderr = read_capture_file(&mut stderr_file);
     let output = if stderr.is_empty() {
         stdout
     } else {
         format!("{stdout}\n--- stderr ---\n{stderr}")
     };
 
-    if result.status.success() {
+    if status.success() {
         Ok(InstallReport {
             success: true,
             output,
         })
     } else {
-        Err(classify_failure(result.status.code().unwrap_or(-1), output))
+        Err(classify_failure(status.code().unwrap_or(-1), output))
     }
 }
 

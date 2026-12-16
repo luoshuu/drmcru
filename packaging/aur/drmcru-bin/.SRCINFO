@@ -13,6 +13,7 @@ pkgbase = drmcru-bin
 	depends = libxkbcommon-x11
 	depends = wayland
 	depends = vulkan-icd-loader
+	depends = hicolor-icon-theme
 	optdepends = vulkan-driver: hardware-accelerated GPUI desktop GUI (falls back to TUI without Vulkan)
 	optdepends = xdg-desktop-portal: native file picker dialogs for EDID import and export
 	optdepends = hyprland: live mode discovery, switching, and verification

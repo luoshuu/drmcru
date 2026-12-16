@@ -40,6 +40,10 @@ impl App {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
                 KeyCode::Char('c' | 'C' | 'q' | 'Q') => return true,
+                KeyCode::Char('z' | 'Z') if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                    self.state.redo_workspace();
+                    return false;
+                }
                 KeyCode::Char('z' | 'Z') => {
                     self.state.undo_workspace();
                     return false;
@@ -90,8 +94,12 @@ impl App {
             KeyCode::Char('u') => self.state.uninstall_selected_monitor(),
             KeyCode::Char('i') => self.state.open_selected_details(),
             KeyCode::Char('c') => match self.state.focus {
-                FocusArea::Detailed => self.state.copy_selected_detailed(),
-                FocusArea::Extension => self.state.copy_selected_extension_dtd(),
+                FocusArea::Detailed => {
+                    let _ = self.state.copy_selected_detailed();
+                }
+                FocusArea::Extension => {
+                    let _ = self.state.copy_selected_extension_dtd();
+                }
                 FocusArea::Standard => {
                     self.state.status =
                         "Standard timings cannot be copied as full detailed timings.".to_string()
@@ -492,6 +500,7 @@ impl App {
     pub(super) fn handle_export_confirm_key(&mut self, key: KeyEvent) {
         if is_ctrl_c(key) {
             self.state.export_confirm_dialog = None;
+            self.state.pending_export_target = None;
             self.state.status = "Export cancelled after validation warnings.".to_string();
             return;
         }
@@ -505,6 +514,7 @@ impl App {
             }
             KeyCode::Esc => {
                 self.state.export_confirm_dialog = None;
+                self.state.pending_export_target = None;
                 self.state.status = "Export cancelled after validation warnings.".to_string();
             }
             _ => {}

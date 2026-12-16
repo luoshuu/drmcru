@@ -69,6 +69,14 @@ jobs:
         run: cargo +stable clippy --all-targets --no-default-features --features tui --locked -- -D warnings
       - name: Test (TUI-only)
         run: cargo +stable test --no-default-features --features tui --locked
+      - name: Clippy (GUI-only)
+        run: cargo +stable clippy --all-targets --no-default-features --features gui --locked -- -D warnings
+      - name: Test (GUI-only)
+        run: cargo +stable test --no-default-features --features gui --locked
+      - name: Clippy (doctor-only)
+        run: cargo +stable clippy --all-targets --no-default-features --locked -- -D warnings
+      - name: Test (doctor-only)
+        run: cargo +stable test --no-default-features --locked
 
   cargo-deny:
     runs-on: ubuntu-22.04

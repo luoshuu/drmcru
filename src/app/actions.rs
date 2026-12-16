@@ -4,11 +4,11 @@ use super::editors::{
     StandardResolutionEditor, SystemOperation, VrrRangeEditor,
 };
 use super::{
-    AppState, ExtensionRow, FocusArea, ModeKey, ModeProvenance, PendingSystemAction,
+    AppState, ExportTarget, ExtensionRow, FocusArea, ModeKey, ModeProvenance, PendingSystemAction,
     SystemExecution,
 };
 use crate::edid::DtdLocation;
-use crate::export::{custom_edid_file_name, export_workspace_edid};
+use crate::export::{custom_edid_file_name, export_workspace_edid, export_workspace_edid_to_path};
 use crate::hyprland::{self, ModeRequest};
 use crate::hyprland_config::{self, MonitorRuleInspection};
 use crate::install::{self, InstallPlan, InstallPreview, UninstallPlan, UninstallPreview};
@@ -16,7 +16,7 @@ use crate::models::{CtaVideoDescriptor, StandardTiming, StandardTimingAspect, Ti
 #[cfg(any(feature = "gui", test))]
 use crate::timings::parse_modeline;
 #[cfg(feature = "gui")]
-use crate::timings::{CvtRequest, cvt_reduced_blanking};
+use crate::timings::{CvtRequest, TimingPreset, cvt_reduced_blanking, timing_for_preset};
 use crate::validation::{TimingWarningSeverity, internal_panel_scaling_warning, validate_timing};
 use crate::workspace::{EdidWorkspace, MoveDirection, format_location};
 use std::fs;
@@ -30,7 +30,7 @@ struct SwitchModeCandidate {
 
 impl AppState {
     pub(crate) fn open_vrr_editor(&mut self) {
-        if self.modal_open() {
+        if self.applying_in_progress || self.modal_open() {
             self.status = "Close the current dialog before editing the VRR range.".to_string();
             return;
         }
@@ -40,6 +40,7 @@ impl AppState {
             .and_then(|edid| crate::edid::vrr_range(&edid.raw).map_err(|error| error.to_string()));
         match result {
             Ok(range) => {
+                self.modal_generation = self.modal_generation.wrapping_add(1);
                 self.vrr_editor = Some(VrrRangeEditor::new(range));
                 self.status =
                     "Edit the advertised VRR range, then Export or Install/Update and reboot."
@@ -55,9 +56,10 @@ impl AppState {
         };
         let range = editor.inputs[0]
             .buffer
+            .trim()
             .parse::<u16>()
             .ok()
-            .zip(editor.inputs[1].buffer.parse::<u16>().ok())
+            .zip(editor.inputs[1].buffer.trim().parse::<u16>().ok())
             .map(|(min_hz, max_hz)| crate::edid::VrrRange { min_hz, max_hz });
         let result = match range {
             Some(range) => self
@@ -80,11 +82,16 @@ impl AppState {
                 );
             }
             Err(error) => {
-                self.vrr_editor.as_mut().unwrap().error = error;
+                if let Some(editor) = self.vrr_editor.as_mut() {
+                    editor.error = error;
+                }
             }
         }
     }
     pub(crate) fn open_detailed_editor(&mut self, mode: EditorMode) {
+        if self.applying_in_progress {
+            return;
+        }
         let timing = match mode {
             EditorMode::Add | EditorMode::AddCta { .. } => {
                 self.default_timing_for_selected_monitor()
@@ -110,22 +117,20 @@ impl AppState {
     }
 
     fn open_detailed_editor_with_timing(&mut self, timing: TimingDescriptor, mode: EditorMode) {
-        self.import_dialog = None;
-        self.details_dialog = None;
-        self.standard_editor = None;
-        self.export_confirm_dialog = None;
-        self.export_dialog = None;
+        if self.applying_in_progress {
+            return;
+        }
+        self.clear_modals();
         self.detailed_editor = Some(DetailedResolutionEditor::from_timing(timing, mode));
         self.status = "Editing detailed resolution. Tab changes field, Enter applies, Esc cancels."
             .to_string();
     }
 
     pub(crate) fn open_standard_editor(&mut self, mode: StandardEditorMode) {
-        self.import_dialog = None;
-        self.details_dialog = None;
-        self.detailed_editor = None;
-        self.export_confirm_dialog = None;
-        self.export_dialog = None;
+        if self.applying_in_progress {
+            return;
+        }
+        self.clear_modals();
         let timing = match mode {
             StandardEditorMode::Add => self
                 .working_standard_timings()
@@ -157,35 +162,47 @@ impl AppState {
     }
 
     pub(crate) fn open_import_dialog(&mut self) {
-        self.detailed_editor = None;
-        self.standard_editor = None;
-        self.details_dialog = None;
-        self.export_confirm_dialog = None;
-        self.export_dialog = None;
+        if self.applying_in_progress {
+            return;
+        }
+        self.clear_modals();
         self.import_dialog = Some(ImportDialog::default());
         self.status = "Enter an EDID .bin path. Import validates and loads it into the workspace."
             .to_string();
     }
 
+    #[cfg(any(feature = "tui", test))]
     pub(crate) fn open_help_dialog(&mut self) {
-        self.detailed_editor = None;
-        self.standard_editor = None;
-        self.import_dialog = None;
-        self.export_confirm_dialog = None;
-        self.export_dialog = None;
-        self.apply_confirm_dialog = None;
-        self.apply_result_dialog = None;
+        if self.applying_in_progress {
+            return;
+        }
+        self.clear_modals();
         self.details_dialog = Some(DetailsDialog::new("drmcru Help", help_lines()));
         self.status = "Help opened. Scroll with Up/Down, PageUp/PageDown, Home/End.".to_string();
     }
 
+    #[cfg(feature = "gui")]
+    pub(crate) fn open_gui_help_dialog(&mut self) {
+        if self.applying_in_progress {
+            return;
+        }
+        self.clear_modals();
+        self.details_dialog = Some(DetailsDialog::new("drmcru Help", gui_help_lines()));
+        self.status = "Help opened.".to_string();
+    }
+
     pub(crate) fn open_selected_details(&mut self) {
+        if self.applying_in_progress {
+            return;
+        }
         let dialog = match self.focus {
+            #[cfg(feature = "tui")]
             FocusArea::Monitor => self.monitor_details(),
             FocusArea::Established => self.established_details(),
             FocusArea::Detailed => self.detailed_details(),
             FocusArea::Standard => self.standard_details(),
             FocusArea::Extension => self.extension_details(),
+            #[cfg(feature = "tui")]
             FocusArea::Global => None,
         };
 
@@ -194,17 +211,12 @@ impl AppState {
             return;
         };
 
-        self.detailed_editor = None;
-        self.standard_editor = None;
-        self.import_dialog = None;
-        self.export_confirm_dialog = None;
-        self.export_dialog = None;
-        self.apply_confirm_dialog = None;
-        self.apply_result_dialog = None;
+        self.clear_modals();
         self.details_dialog = Some(dialog);
         self.status = "Viewing selected row details. Enter or Esc closes.".to_string();
     }
 
+    #[cfg(feature = "tui")]
     fn monitor_details(&self) -> Option<DetailsDialog> {
         let monitor = self.selected_monitor()?;
         let mut lines = vec![
@@ -447,15 +459,15 @@ impl AppState {
         });
     }
 
-    pub(crate) fn copy_selected_detailed(&mut self) {
+    pub(crate) fn copy_selected_detailed(&mut self) -> bool {
         let rows = self.working_dtds();
         let Some(index) = self.selected_detailed else {
             self.status = "Select a detailed timing before Copy.".to_string();
-            return;
+            return false;
         };
         let Some(row) = rows.get(index) else {
             self.status = "Selected detailed timing no longer exists.".to_string();
-            return;
+            return false;
         };
 
         self.detailed_clipboard = Some(row.timing.clone());
@@ -463,6 +475,7 @@ impl AppState {
             "Copied {}. Press p or Paste to insert it into a new detailed timing.",
             row.timing.hyprland_mode()
         );
+        true
     }
 
     pub(crate) fn paste_detailed_as_new(&mut self) {
@@ -541,12 +554,12 @@ impl AppState {
         });
     }
 
-    pub(crate) fn copy_selected_extension_dtd(&mut self) {
+    pub(crate) fn copy_selected_extension_dtd(&mut self) -> bool {
         match self.selected_extension_row() {
             Some(ExtensionRow::Dtd(row)) => {
                 let Some(timing) = row.timing else {
                     self.status = "Selected CTA DTD slot is empty.".to_string();
-                    return;
+                    return false;
                 };
                 self.detailed_clipboard = Some(timing.clone());
                 self.status = format!(
@@ -555,6 +568,7 @@ impl AppState {
                     row.slot,
                     timing.hyprland_mode()
                 );
+                true
             }
             Some(ExtensionRow::DisplayIdDtd(row)) => {
                 self.detailed_clipboard = Some(row.timing.clone());
@@ -564,14 +578,19 @@ impl AppState {
                     row.descriptor_index,
                     row.timing.hyprland_mode()
                 );
+                true
             }
             _ => {
                 self.status = "Select a detailed timing row before Copy.".to_string();
+                false
             }
         }
     }
 
     pub(crate) fn delete_selected_detailed(&mut self) {
+        if self.applying_in_progress {
+            return;
+        }
         let rows = self.working_dtds();
         let Some(index) = self.selected_detailed else {
             self.status = "Select a detailed timing before Delete.".to_string();
@@ -582,23 +601,26 @@ impl AppState {
             return;
         };
         let location = row.location;
-        match self
-            .selected_workspace_mut()
-            .and_then(|workspace| workspace.delete_dtd(location).ok())
-        {
-            Some(()) => {
+        let Some(workspace) = self.selected_workspace_mut() else {
+            self.status = "Cannot delete: selected monitor has no editable workspace.".to_string();
+            return;
+        };
+        match workspace.delete_dtd(location) {
+            Ok(()) => {
                 let remaining = self.working_dtds().len();
                 self.selected_detailed = remaining.checked_sub(1).map(|last| index.min(last));
                 self.status = format!("Deleted DTD at {}.", format_location(location));
             }
-            None => {
-                self.status =
-                    "Cannot delete: selected monitor has no editable workspace.".to_string();
+            Err(error) => {
+                self.status = format!("Cannot delete DTD: {error}");
             }
         }
     }
 
     pub(crate) fn delete_selected_extension_dtd(&mut self) {
+        if self.applying_in_progress {
+            return;
+        }
         let Some(index) = self.selected_extension else {
             self.status = "Select a CTA DTD slot before Delete.".to_string();
             return;
@@ -616,69 +638,71 @@ impl AppState {
             extension_index: row.extension_index,
             slot: row.slot,
         };
-        match self
-            .selected_workspace_mut()
-            .and_then(|workspace| workspace.delete_dtd(location).ok())
-        {
-            Some(()) => {
+        let Some(workspace) = self.selected_workspace_mut() else {
+            self.status = "Cannot delete: selected monitor has no editable workspace.".to_string();
+            return;
+        };
+        match workspace.delete_dtd(location) {
+            Ok(()) => {
                 let remaining = self.working_extension_rows().len();
                 self.selected_extension = remaining.checked_sub(1).map(|last| index.min(last));
                 self.status = format!("Deleted DTD at {}.", format_location(location));
             }
-            None => {
-                self.status =
-                    "Cannot delete: selected monitor has no editable workspace.".to_string();
+            Err(error) => {
+                self.status = format!("Cannot delete CTA DTD: {error}");
             }
         }
     }
 
     pub(crate) fn delete_all_detailed(&mut self) {
-        let locations = self
-            .working_dtds()
-            .into_iter()
-            .map(|row| row.location)
-            .collect::<Vec<_>>();
-        if locations.is_empty() {
-            self.status = "No detailed timings to delete.".to_string();
+        if self.applying_in_progress {
             return;
         }
-        for location in locations.into_iter().rev() {
-            if let Some(workspace) = self.selected_workspace_mut() {
-                let _ = workspace.delete_dtd(location);
+        let Some(workspace) = self.selected_workspace_mut() else {
+            self.status = "Cannot delete: selected monitor has no editable workspace.".to_string();
+            return;
+        };
+        match workspace.delete_all_dtds() {
+            Ok(0) => {
+                self.status = "No detailed timings to delete.".to_string();
+            }
+            Ok(_) => {
+                self.selected_detailed = None;
+                self.status = "Deleted all detailed timings from the working EDID.".to_string();
+            }
+            Err(error) => {
+                self.status = format!("Cannot delete detailed timings: {error}");
             }
         }
-        self.selected_detailed = None;
-        self.status = "Deleted all detailed timings from the working EDID.".to_string();
     }
 
     pub(crate) fn delete_all_extension_dtds(&mut self) {
-        let locations = self
-            .working_cta_dtd_slots()
-            .into_iter()
-            .filter(|row| row.timing.is_some())
-            .map(|row| DtdLocation::Cta {
-                extension_index: row.extension_index,
-                slot: row.slot,
-            })
-            .collect::<Vec<_>>();
-        if locations.is_empty() {
-            self.status = "No CTA detailed timings to delete.".to_string();
+        if self.applying_in_progress {
             return;
         }
-
-        let mut deleted = 0usize;
-        for location in locations.into_iter().rev() {
-            if let Some(workspace) = self.selected_workspace_mut()
-                && workspace.delete_dtd(location).is_ok()
-            {
-                deleted += 1;
+        let Some(workspace) = self.selected_workspace_mut() else {
+            self.status = "Cannot delete: selected monitor has no editable workspace.".to_string();
+            return;
+        };
+        match workspace.delete_all_cta_dtds() {
+            Ok(0) => {
+                self.status = "No CTA detailed timings to delete.".to_string();
+            }
+            Ok(deleted) => {
+                self.selected_extension = None;
+                self.status =
+                    format!("Deleted {deleted} CTA detailed timing(s) from the working EDID.");
+            }
+            Err(error) => {
+                self.status = format!("Cannot delete CTA detailed timings: {error}");
             }
         }
-        self.selected_extension = None;
-        self.status = format!("Deleted {deleted} CTA detailed timing(s) from the working EDID.");
     }
 
     pub(crate) fn delete_selected_standard(&mut self) {
+        if self.applying_in_progress {
+            return;
+        }
         let rows = self.working_standard_timings();
         let Some(index) = self.selected_standard else {
             self.status = "Select a standard timing before Delete.".to_string();
@@ -689,23 +713,26 @@ impl AppState {
             return;
         };
         let slot = row.slot;
-        match self
-            .selected_workspace_mut()
-            .and_then(|workspace| workspace.delete_standard_timing(slot).ok())
-        {
-            Some(()) => {
+        let Some(workspace) = self.selected_workspace_mut() else {
+            self.status = "Cannot delete: selected monitor has no editable workspace.".to_string();
+            return;
+        };
+        match workspace.delete_standard_timing(slot) {
+            Ok(()) => {
                 let remaining = self.working_standard_timings().len();
                 self.selected_standard = remaining.checked_sub(1).map(|last| index.min(last));
                 self.status = format!("Deleted standard timing slot {slot}.");
             }
-            None => {
-                self.status =
-                    "Cannot delete: selected monitor has no editable workspace.".to_string();
+            Err(error) => {
+                self.status = format!("Cannot delete standard timing: {error}");
             }
         }
     }
 
     pub(crate) fn edit_selected_standard(&mut self) {
+        if self.applying_in_progress {
+            return;
+        }
         let rows = self.working_standard_timings();
         let Some(index) = self.selected_standard else {
             self.status = "Select a standard timing before Edit.".to_string();
@@ -722,22 +749,25 @@ impl AppState {
     }
 
     pub(crate) fn delete_all_standard(&mut self) {
-        let slots = self
-            .working_standard_timings()
-            .into_iter()
-            .map(|row| row.slot)
-            .collect::<Vec<_>>();
-        if slots.is_empty() {
-            self.status = "No standard timings to delete.".to_string();
+        if self.applying_in_progress {
             return;
         }
-        for slot in slots {
-            if let Some(workspace) = self.selected_workspace_mut() {
-                let _ = workspace.delete_standard_timing(slot);
+        let Some(workspace) = self.selected_workspace_mut() else {
+            self.status = "Cannot delete: selected monitor has no editable workspace.".to_string();
+            return;
+        };
+        match workspace.delete_all_standard_timings() {
+            Ok(0) => {
+                self.status = "No standard timings to delete.".to_string();
+            }
+            Ok(_) => {
+                self.selected_standard = None;
+                self.status = "Deleted all standard timings from the working EDID.".to_string();
+            }
+            Err(error) => {
+                self.status = format!("Cannot delete standard timings: {error}");
             }
         }
-        self.selected_standard = None;
-        self.status = "Deleted all standard timings from the working EDID.".to_string();
     }
 
     pub(crate) fn move_selected_detailed(&mut self, direction: MoveDirection) {
@@ -839,6 +869,13 @@ impl AppState {
         if self.selected_extension.is_some_and(|idx| idx >= ext_len) {
             self.selected_extension = ext_len.checked_sub(1);
         }
+        let est_len = self
+            .selected_edid()
+            .map(|edid| edid.established_timings.len())
+            .unwrap_or(0);
+        if self.selected_established.is_some_and(|idx| idx >= est_len) {
+            self.selected_established = est_len.checked_sub(1);
+        }
     }
 
     #[cfg(feature = "gui")]
@@ -851,6 +888,12 @@ impl AppState {
         match row {
             ExtensionRow::Dtd(slot) if slot.timing.is_some() => {
                 self.edit_selected_extension_dtd();
+            }
+            ExtensionRow::Dtd(slot) if slot.occupied_unknown => {
+                self.status = format!(
+                    "CTA extension {} slot {} holds an unknown descriptor and cannot be edited.",
+                    slot.extension_index, slot.slot
+                );
             }
             ExtensionRow::Dtd(slot) => {
                 self.open_detailed_editor(EditorMode::AddCta {
@@ -875,13 +918,21 @@ impl AppState {
                 extension_index,
                 descriptor: CtaVideoDescriptor::Known(mode),
             } => {
-                let timing = cvt_reduced_blanking(CvtRequest {
+                let req = CvtRequest {
                     width: mode.width,
                     height: mode.height,
                     refresh_hz: mode.refresh_hz(),
                     interlaced: mode.interlaced,
-                })
-                .unwrap_or_else(|_| self.default_timing_for_selected_monitor());
+                };
+                let timing = timing_for_preset(TimingPreset::AutomaticHdtv, req, None)
+                    .or_else(|_| cvt_reduced_blanking(req));
+                let Ok(timing) = timing else {
+                    self.status = format!(
+                        "Cannot clone CTA VIC {}: timing geometry is outside supported bounds.",
+                        mode.vic
+                    );
+                    return;
+                };
                 self.open_detailed_editor_with_timing(timing, EditorMode::Add);
                 if let Some(editor) = self.detailed_editor.as_mut() {
                     editor.set_source_note(format!(
@@ -911,13 +962,21 @@ impl AppState {
         else {
             return;
         };
-        let timing = cvt_reduced_blanking(CvtRequest {
+        let timing = match cvt_reduced_blanking(CvtRequest {
             width: est.width,
             height: est.height,
             refresh_hz: f64::from(est.refresh_hz),
             interlaced: est.interlaced,
-        })
-        .unwrap_or_else(|_| self.default_timing_for_selected_monitor());
+        }) {
+            Ok(timing) => timing,
+            Err(reason) => {
+                self.status = format!(
+                    "Cannot clone established timing {}×{}@{}: {reason}.",
+                    est.width, est.height, est.refresh_hz
+                );
+                return;
+            }
+        };
         self.open_detailed_editor_with_timing(timing, EditorMode::Add);
         if let Some(editor) = self.detailed_editor.as_mut() {
             editor.set_source_note(format!(
@@ -933,58 +992,7 @@ impl AppState {
 
     #[cfg(any(feature = "gui", test))]
     pub(crate) fn save_detailed_editor_as_new(&mut self) {
-        let Some(editor) = &self.detailed_editor else {
-            return;
-        };
-        let mode = editor.mode;
-        let timing = match editor.timing() {
-            Ok(timing) => timing,
-            Err(reason) => {
-                self.status = format!("Cannot save duplicate timing: {reason}.");
-                return;
-            }
-        };
-        let Some(workspace) = self.selected_workspace_mut() else {
-            self.status = "Cannot save: selected monitor has no readable EDID.".to_string();
-            return;
-        };
-        let result = match mode {
-            EditorMode::EditCta {
-                location:
-                    DtdLocation::Cta {
-                        extension_index, ..
-                    },
-                ..
-            }
-            | EditorMode::AddCta { extension_index } => {
-                workspace.add_cta_dtd(extension_index, timing.clone())
-            }
-            _ => workspace.add_dtd(timing.clone()),
-        };
-        match result {
-            Ok(location) => {
-                let warning_count = validate_timing(&timing).len();
-                self.draft_timing = timing;
-                self.detailed_editor = None;
-                self.selected_detailed = self
-                    .working_dtds()
-                    .iter()
-                    .position(|row| row.location == location);
-                self.status = format!(
-                    "Saved copy {} at {}. Export writes the workspace EDID.{}",
-                    self.draft_timing.hyprland_mode(),
-                    format_location(location),
-                    if warning_count > 0 {
-                        format!(" {warning_count} timing warning(s).")
-                    } else {
-                        String::new()
-                    }
-                );
-            }
-            Err(error) => {
-                self.status = format!("Cannot save duplicate timing: {error}");
-            }
-        }
+        self.commit_detailed_editor(true);
     }
 
     #[cfg(feature = "gui")]
@@ -1008,10 +1016,20 @@ impl AppState {
 
     #[cfg(any(feature = "gui", test))]
     pub(crate) fn paste_into_detailed_editor(&mut self, system_clipboard: Option<&str>) -> bool {
-        let parsed = system_clipboard.and_then(|text| parse_modeline(text).ok());
-        let (timing, source_label) = match (parsed, self.detailed_clipboard.clone()) {
-            (Some(timing), _) => (timing, "system clipboard Modeline"),
-            (None, Some(timing)) => (timing, "drmcru clipboard"),
+        let clip_attempt = system_clipboard
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(parse_modeline);
+        let (timing, source_label) = match (clip_attempt, self.detailed_clipboard.clone()) {
+            (Some(Ok(timing)), _) => (timing, "system clipboard Modeline"),
+            (Some(Err(reason)), None) => {
+                self.status = format!("Cannot paste clipboard: {reason}.");
+                if let Some(editor) = self.detailed_editor.as_mut() {
+                    editor.error = format!("Clipboard is not a valid Modeline ({reason}).");
+                }
+                return false;
+            }
+            (_, Some(timing)) => (timing, "drmcru clipboard"),
             (None, None) => {
                 self.status =
                     "Nothing to paste: copy a timing first or copy an X11 Modeline to the clipboard."
@@ -1029,14 +1047,36 @@ impl AppState {
     }
 
     pub(crate) fn apply_detailed_editor(&mut self) {
+        self.commit_detailed_editor(false);
+    }
+
+    fn commit_detailed_editor(&mut self, as_new: bool) {
         let Some(editor) = &self.detailed_editor else {
             return;
         };
-        let mode = editor.mode;
+        let verb = if as_new { "save duplicate" } else { "apply" };
+        let mode = match (as_new, editor.mode) {
+            (
+                true,
+                EditorMode::EditCta {
+                    location:
+                        DtdLocation::Cta {
+                            extension_index, ..
+                        },
+                    ..
+                },
+            ) => EditorMode::AddCta { extension_index },
+            (true, EditorMode::Edit { .. }) => EditorMode::Add,
+            (_, other) => other,
+        };
         let timing = match editor.timing() {
             Ok(timing) => timing,
             Err(reason) => {
-                self.status = format!("Cannot apply detailed timing: {reason}.");
+                let msg = format!("Cannot {verb} detailed timing: {reason}.");
+                if let Some(ed) = self.detailed_editor.as_mut() {
+                    ed.error = msg.clone();
+                }
+                self.status = msg;
                 return;
             }
         };
@@ -1044,24 +1084,33 @@ impl AppState {
         let result = match mode {
             EditorMode::Add => {
                 let Some(workspace) = self.selected_workspace_mut() else {
-                    self.status =
-                        "Cannot apply: selected monitor has no readable EDID.".to_string();
+                    let msg = format!("Cannot {verb}: selected monitor has no readable EDID.");
+                    if let Some(ed) = self.detailed_editor.as_mut() {
+                        ed.error = msg.clone();
+                    }
+                    self.status = msg;
                     return;
                 };
                 workspace.add_dtd(timing.clone())
             }
             EditorMode::AddCta { extension_index } => {
                 let Some(workspace) = self.selected_workspace_mut() else {
-                    self.status =
-                        "Cannot apply: selected monitor has no readable EDID.".to_string();
+                    let msg = format!("Cannot {verb}: selected monitor has no readable EDID.");
+                    if let Some(ed) = self.detailed_editor.as_mut() {
+                        ed.error = msg.clone();
+                    }
+                    self.status = msg;
                     return;
                 };
                 workspace.add_cta_dtd(extension_index, timing.clone())
             }
             EditorMode::Edit { location, index } => {
                 let Some(workspace) = self.selected_workspace_mut() else {
-                    self.status =
-                        "Cannot apply: selected monitor has no readable EDID.".to_string();
+                    let msg = format!("Cannot {verb}: selected monitor has no readable EDID.");
+                    if let Some(ed) = self.detailed_editor.as_mut() {
+                        ed.error = msg.clone();
+                    }
+                    self.status = msg;
                     return;
                 };
                 let result = workspace
@@ -1075,8 +1124,11 @@ impl AppState {
                 extension_row,
             } => {
                 let Some(workspace) = self.selected_workspace_mut() else {
-                    self.status =
-                        "Cannot apply: selected monitor has no readable EDID.".to_string();
+                    let msg = format!("Cannot {verb}: selected monitor has no readable EDID.");
+                    if let Some(ed) = self.detailed_editor.as_mut() {
+                        ed.error = msg.clone();
+                    }
+                    self.status = msg;
                     return;
                 };
                 let result = workspace
@@ -1100,8 +1152,9 @@ impl AppState {
                 } else if matches!(mode, EditorMode::AddCta { .. }) {
                     self.selected_extension = self.extension_row_index_for_location(location);
                 }
+                let action_word = if as_new { "Saved copy" } else { "Applied" };
                 self.status = format!(
-                    "Applied {} at {}. Export writes the workspace EDID.{}",
+                    "{action_word} {} at {}. Export writes the workspace EDID.{}",
                     self.draft_timing.hyprland_mode(),
                     format_location(location),
                     if warning_count > 0 {
@@ -1112,7 +1165,11 @@ impl AppState {
                 );
             }
             Err(error) => {
-                self.status = format!("Cannot apply detailed timing: {error}");
+                let msg = format!("Cannot {verb} detailed timing: {error}");
+                if let Some(ed) = self.detailed_editor.as_mut() {
+                    ed.error = msg.clone();
+                }
+                self.status = msg;
             }
         }
     }
@@ -1125,7 +1182,11 @@ impl AppState {
         let timing = match editor.timing() {
             Ok(timing) => timing,
             Err(reason) => {
-                self.status = format!("Cannot apply standard timing: {reason}.");
+                let msg = format!("Cannot apply standard timing: {reason}.");
+                if let Some(ed) = self.standard_editor.as_mut() {
+                    ed.error = msg.clone();
+                }
+                self.status = msg;
                 return;
             }
         };
@@ -1262,11 +1323,25 @@ impl AppState {
         Some(connector)
     }
 
+    #[cfg(any(feature = "tui", test))]
     pub(crate) fn export_selected_monitor(&mut self) {
-        self.export_selected_monitor_to_dir(None);
+        self.export_selected_monitor_to_target(None);
     }
 
-    pub(crate) fn export_selected_monitor_to_dir(&mut self, output_dir: Option<PathBuf>) {
+    #[cfg(feature = "gui")]
+    pub(crate) fn export_selected_monitor_to_path(&mut self, path: PathBuf) {
+        self.export_selected_monitor_to_target(Some(ExportTarget::FilePath(path)));
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn export_selected_monitor_to_dir(&mut self, output_dir: PathBuf) {
+        self.export_selected_monitor_to_target(Some(ExportTarget::Directory(output_dir)));
+    }
+
+    fn export_selected_monitor_to_target(&mut self, target: Option<ExportTarget>) {
+        if self.applying_in_progress {
+            return;
+        }
         if self.selected_monitor().is_none() {
             self.status = "No monitor selected.".to_string();
             return;
@@ -1289,12 +1364,7 @@ impl AppState {
             .cloned()
             .collect::<Vec<_>>();
         if !blocking.is_empty() {
-            self.detailed_editor = None;
-            self.standard_editor = None;
-            self.import_dialog = None;
-            self.export_confirm_dialog = None;
-            self.export_dialog = None;
-            self.pending_export_dir = None;
+            self.clear_modals();
             self.details_dialog = Some(DetailsDialog::new(
                 "Export Blocked",
                 std::iter::once(
@@ -1308,33 +1378,20 @@ impl AppState {
             return;
         }
 
-        self.pending_export_dir = output_dir;
-
         if !issues.is_empty() {
-            self.detailed_editor = None;
-            self.standard_editor = None;
-            self.import_dialog = None;
-            self.details_dialog = None;
-            self.export_dialog = None;
+            self.clear_modals();
+            self.pending_export_target = target;
             self.export_confirm_dialog = Some(ExportConfirmDialog::new(issues));
             self.status = "Review export validation warnings.".to_string();
             return;
         }
 
+        self.pending_export_target = target;
         self.export_selected_monitor_unchecked();
     }
 
     pub(crate) fn export_selected_monitor_unchecked(&mut self) {
-        let output_dir = match self.pending_export_dir.take() {
-            Some(dir) => dir,
-            None => match std::env::current_dir() {
-                Ok(dir) => dir,
-                Err(_) => {
-                    self.status = "Could not determine current output directory.".to_string();
-                    return;
-                }
-            },
-        };
+        let target = self.pending_export_target.take();
 
         let Some(monitor) = self.selected_monitor() else {
             self.status = "No monitor selected.".to_string();
@@ -1355,16 +1412,29 @@ impl AppState {
                 "Export needs at least one resolution to generate a Hyprland rule.".to_string();
             return;
         };
-        let result = export_workspace_edid(monitor, workspace, &mode, &output_dir);
+        let result = match target {
+            Some(ExportTarget::FilePath(ref path)) => {
+                export_workspace_edid_to_path(monitor, workspace, &mode, path)
+            }
+            Some(ExportTarget::Directory(ref dir)) => {
+                export_workspace_edid(monitor, workspace, &mode, dir)
+            }
+            None => match std::env::current_dir() {
+                Ok(dir) => export_workspace_edid(monitor, workspace, &mode, &dir),
+                Err(_) => {
+                    self.status = "Could not determine current output directory.".to_string();
+                    return;
+                }
+            },
+        };
 
         match result {
             Ok(result) => {
+                if let Some(workspace) = self.selected_workspace_mut() {
+                    workspace.mark_persisted();
+                }
                 let dialog = ExportDialog::from_result(&result);
-                self.detailed_editor = None;
-                self.standard_editor = None;
-                self.import_dialog = None;
-                self.details_dialog = None;
-                self.export_confirm_dialog = None;
+                self.clear_modals();
                 self.status = format!(
                     "Wrote {}. Review export instructions.",
                     result.path.display()
@@ -1508,6 +1578,7 @@ impl AppState {
             FocusArea::Standard => self.selected_standard_mode(),
             FocusArea::Detailed => self.selected_detailed_mode(),
             FocusArea::Extension => self.selected_extension_mode(),
+            #[cfg(feature = "tui")]
             _ => self
                 .selected_detailed_mode()
                 .or_else(|| self.selected_extension_mode())
@@ -1758,18 +1829,15 @@ impl AppState {
             );
         }
 
-        self.detailed_editor = None;
-        self.standard_editor = None;
-        self.import_dialog = None;
-        self.export_confirm_dialog = None;
-        self.export_dialog = None;
-        self.apply_confirm_dialog = None;
-        self.apply_result_dialog = None;
+        self.clear_modals();
         self.details_dialog = Some(DetailsDialog::new("Mode Verification", lines));
         self.status = "Mode verification summary opened.".to_string();
     }
 
     pub(crate) fn apply_selected_monitor(&mut self) {
+        if self.applying_in_progress {
+            return;
+        }
         let Some(monitor) = self.selected_monitor() else {
             self.status = "No monitor selected.".to_string();
             return;
@@ -1808,18 +1876,19 @@ impl AppState {
                     .to_string();
             return;
         };
-        let workspace = workspace.clone();
+        let exported_bytes = workspace.export_bytes();
+        let validation_issues = self.workspace_validation_issues(workspace);
         let Some(hyprland_mode) = self.workspace_target_mode() else {
             self.status = "Apply needs at least one resolution in the working EDID.".to_string();
             return;
         };
-        let validation_issues = self.workspace_validation_issues(&workspace);
         let validation_errors = validation_issues
             .iter()
             .filter(|issue| issue.starts_with("Error:"))
             .cloned()
             .collect::<Vec<_>>();
         if !validation_errors.is_empty() {
+            self.clear_modals();
             self.apply_result_dialog = Some(ApplyResultDialog::new(
                 operation,
                 ApplyOutcome::Failed,
@@ -1854,14 +1923,7 @@ impl AppState {
         );
         let support = install::inspect_system_support();
         if !support.is_supported() {
-            self.detailed_editor = None;
-            self.standard_editor = None;
-            self.import_dialog = None;
-            self.details_dialog = None;
-            self.export_confirm_dialog = None;
-            self.export_dialog = None;
-            self.apply_confirm_dialog = None;
-            self.pending_system_action = None;
+            self.clear_modals();
             self.apply_result_dialog = Some(ApplyResultDialog::new(
                 operation,
                 ApplyOutcome::Failed,
@@ -1873,17 +1935,11 @@ impl AppState {
         }
         summary_lines.extend(support.summary_lines());
 
-        self.detailed_editor = None;
-        self.standard_editor = None;
-        self.import_dialog = None;
-        self.details_dialog = None;
-        self.export_confirm_dialog = None;
-        self.export_dialog = None;
-        self.apply_result_dialog = None;
+        self.clear_modals();
 
         self.pending_system_action = Some(PendingSystemAction::Install {
-            monitor: Box::new(monitor),
-            workspace: Box::new(workspace),
+            connector,
+            exported_bytes,
             operation,
         });
         self.apply_confirm_dialog = Some(ApplyConfirmDialog::new(operation, summary_lines));
@@ -1900,6 +1956,9 @@ impl AppState {
     }
 
     pub(crate) fn uninstall_selected_monitor(&mut self) {
+        if self.applying_in_progress {
+            return;
+        }
         let Some(monitor) = self.selected_monitor() else {
             self.status = "No monitor selected.".to_string();
             return;
@@ -1930,14 +1989,7 @@ impl AppState {
         }
         let support = install::inspect_system_support();
         if !support.is_supported() {
-            self.detailed_editor = None;
-            self.standard_editor = None;
-            self.import_dialog = None;
-            self.details_dialog = None;
-            self.export_confirm_dialog = None;
-            self.export_dialog = None;
-            self.apply_confirm_dialog = None;
-            self.pending_system_action = None;
+            self.clear_modals();
             self.apply_result_dialog = Some(ApplyResultDialog::new(
                 SystemOperation::Uninstall,
                 ApplyOutcome::Failed,
@@ -1949,13 +2001,7 @@ impl AppState {
         }
         summary_lines.extend(support.summary_lines());
 
-        self.detailed_editor = None;
-        self.standard_editor = None;
-        self.import_dialog = None;
-        self.details_dialog = None;
-        self.export_confirm_dialog = None;
-        self.export_dialog = None;
-        self.apply_result_dialog = None;
+        self.clear_modals();
 
         self.pending_system_action = Some(PendingSystemAction::Uninstall(plan));
         self.apply_confirm_dialog = Some(ApplyConfirmDialog::new(
@@ -1976,11 +2022,13 @@ impl AppState {
             PendingSystemAction::Uninstall(_) => SystemOperation::Uninstall,
         };
 
-        let execution = match action {
+        let (execution, persisted_snapshot) = match action {
             PendingSystemAction::Install {
-                monitor, workspace, ..
+                connector,
+                exported_bytes,
+                ..
             } => {
-                let staged_path = match install::stage_temp_edid(&workspace.export_bytes()) {
+                let staged_path = match install::stage_temp_edid(&exported_bytes) {
                     Ok(path) => path,
                     Err(error) => {
                         self.apply_confirm_dialog = None;
@@ -1988,18 +2036,21 @@ impl AppState {
                         return;
                     }
                 };
-                let connector = monitor.connector;
                 let edid_file_name = custom_edid_file_name(&connector);
                 let kernel_parameter =
                     format!("drm.edid_firmware={connector}:edid/{edid_file_name}");
-                SystemExecution::Install(InstallPlan {
-                    connector,
-                    edid_source: staged_path,
-                    edid_file_name,
-                    kernel_parameter,
-                })
+                let snapshot = (connector.clone(), exported_bytes);
+                (
+                    SystemExecution::Install(InstallPlan {
+                        connector,
+                        edid_source: staged_path,
+                        edid_file_name,
+                        kernel_parameter,
+                    }),
+                    Some(snapshot),
+                )
             }
-            PendingSystemAction::Uninstall(plan) => SystemExecution::Uninstall(plan),
+            PendingSystemAction::Uninstall(plan) => (SystemExecution::Uninstall(plan), None),
         };
         self.apply_confirm_dialog = None;
         self.applying_in_progress = true;
@@ -2025,7 +2076,7 @@ impl AppState {
                 }
                 SystemExecution::Uninstall(plan) => install::uninstall(&plan),
             };
-            let _ = tx.send((operation, result));
+            let _ = tx.send((operation, persisted_snapshot, result));
         });
     }
 
@@ -2035,10 +2086,21 @@ impl AppState {
         };
 
         match rx.try_recv() {
-            Ok((operation, Ok(report))) => {
+            Ok((operation, persisted_snapshot, Ok(report))) => {
                 self.applying_in_progress = false;
                 self.applying_operation = None;
                 self.install_receiver = None;
+                if report.success
+                    && let Some((connector, bytes)) = persisted_snapshot
+                    && let Some(idx) = self
+                        .monitors
+                        .iter()
+                        .position(|monitor| monitor.connector == connector)
+                    && let Some(Some(workspace)) = self.workspaces.get_mut(idx)
+                    && workspace.export_bytes() == bytes
+                {
+                    workspace.mark_persisted();
+                }
                 self.refresh_override_statuses();
                 self.apply_result_dialog = Some(ApplyResultDialog::new(
                     operation,
@@ -2062,7 +2124,7 @@ impl AppState {
                 }
                 .to_string();
             }
-            Ok((operation, Err(install::InstallError::Cancelled))) => {
+            Ok((operation, _, Err(install::InstallError::Cancelled))) => {
                 self.applying_in_progress = false;
                 self.applying_operation = None;
                 self.install_receiver = None;
@@ -2081,7 +2143,7 @@ impl AppState {
                 }
                 .to_string();
             }
-            Ok((operation, Err(error))) => {
+            Ok((operation, _, Err(error))) => {
                 self.applying_in_progress = false;
                 self.applying_operation = None;
                 self.install_receiver = None;
@@ -2194,6 +2256,42 @@ fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
 
+#[cfg(feature = "gui")]
+fn gui_help_lines() -> Vec<String> {
+    [
+        "Core workflow",
+        "1. Select a monitor in the left Displays sidebar.",
+        "2. Switch tabs (1-4) and add, edit, copy, paste, delete, or reorder timings.",
+        "3. Export writes a patched EDID and instruction file without touching system config.",
+        "4. Install/Update writes the EDID override for the next boot on supported systems.",
+        "5. Reboot, then Verify or run `drmcru doctor` to confirm the override is active.",
+        "6. Switch selects a mode only after DRM/Hyprland already exposes it.",
+        "",
+        "Keyboard shortcuts",
+        "1 / 2 / 3 / 4       Switch between Detailed, Standard, Extensions, and Established tabs",
+        "j / k or Up / Down  Move selection in the active table",
+        "Enter / Double-click Edit selected row (or clone read-only Extension/Established timing)",
+        "Ctrl+C / Ctrl+V     Copy/Paste detailed timing as an X11 Modeline",
+        "Ctrl+Z              Undo last workspace edit",
+        "Ctrl+Shift+Z / Y    Redo workspace edit",
+        "i                   Open Details for the selected monitor or row",
+        "F5                  Refresh monitors from DRM/Hyprland",
+        "? / F1              Open this help",
+        "Esc                 Close active modal or cancel editor",
+        "Ctrl+Q              Quit (with unsaved-changes and active-apply guards)",
+        "",
+        "Editor features",
+        "• Timing presets (CVT-RB, CVT-RB2, Automatic PC/HDTV, Exact, Vertical Total / QFT)",
+        "• Manual Lock (Lock Clock, Lock Refresh, Lock Totals) for porch/blanking edits",
+        "• Live 2D signal timing frame, bandwidth link-fit card, and scanout/VBI latency card",
+        "• Copy/Paste X11 Modeline and Save as New inside the Detailed Resolution Editor",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect()
+}
+
+#[cfg(any(feature = "tui", test))]
 fn help_lines() -> Vec<String> {
     [
         "Core workflow",
@@ -2368,6 +2466,7 @@ fn unavailable_mode_message(
     }
 }
 
+#[cfg(feature = "tui")]
 fn append_connector_config_lines(lines: &mut Vec<String>, connector: &str) {
     let report = hyprland_config::inspect_connector_rules(connector);
     lines.push(String::new());

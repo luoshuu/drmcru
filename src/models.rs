@@ -10,6 +10,7 @@ pub struct Monitor {
 }
 
 impl Monitor {
+    #[cfg(any(feature = "tui", test))]
     pub fn label(&self) -> String {
         match &self.hyprland {
             Some(hypr) if !hypr.description.is_empty() => {
@@ -103,6 +104,7 @@ pub struct DisplayIdDataBlock {
 }
 
 impl DisplayIdDataBlock {
+    #[cfg(any(feature = "tui", test))]
     pub fn label(&self) -> String {
         match self.tag {
             0x00 | 0x20 => "Product ID".to_string(),
@@ -137,6 +139,7 @@ pub struct CtaDataBlock {
 }
 
 impl CtaDataBlock {
+    #[cfg(any(feature = "tui", test))]
     pub fn label(&self) -> String {
         match (self.tag_code, self.extended_tag) {
             (1, _) => "Audio".to_string(),

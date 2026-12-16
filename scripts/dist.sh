@@ -20,6 +20,10 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 cargo clippy --all-targets --no-default-features --features tui --locked -- -D warnings
 cargo test --no-default-features --features tui --locked
+cargo clippy --all-targets --no-default-features --features gui --locked -- -D warnings
+cargo test --no-default-features --features gui --locked
+cargo clippy --all-targets --no-default-features --locked -- -D warnings
+cargo test --no-default-features --locked
 if command -v cargo-deny >/dev/null 2>&1; then
     cargo deny check
 else

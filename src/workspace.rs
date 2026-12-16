@@ -6,6 +6,7 @@ use crate::edid::{
     patch_standard_timing, slot_summary, standard_timing_locations, swap_detailed_timings,
 };
 use crate::models::{EdidData, StandardTiming, TimingDescriptor};
+use std::collections::VecDeque;
 use std::path::Path;
 use thiserror::Error;
 
@@ -20,10 +21,11 @@ struct WorkspaceSnapshot {
 #[derive(Debug, Clone)]
 pub struct EdidWorkspace {
     original_raw: Vec<u8>,
+    last_persisted_export_bytes: Vec<u8>,
     working: EdidData,
     operations: Vec<WorkspaceOperation>,
-    undo_stack: Vec<WorkspaceSnapshot>,
-    redo_stack: Vec<WorkspaceSnapshot>,
+    undo_stack: VecDeque<WorkspaceSnapshot>,
+    redo_stack: VecDeque<WorkspaceSnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -79,12 +81,15 @@ pub enum WorkspaceError {
 impl EdidWorkspace {
     pub fn new(raw: Vec<u8>) -> Result<Self, WorkspaceError> {
         let working = parse_edid(raw.clone())?;
+        let mut last_persisted_export_bytes = working.raw.clone();
+        clear_detailed_timing_stereo(&mut last_persisted_export_bytes);
         Ok(Self {
             original_raw: raw,
+            last_persisted_export_bytes,
             working,
             operations: Vec::new(),
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
+            undo_stack: VecDeque::new(),
+            redo_stack: VecDeque::new(),
         })
     }
 
@@ -96,17 +101,27 @@ impl EdidWorkspace {
         let working = parse_edid(raw)?;
         Ok(Self {
             original_raw: Vec::new(),
+            last_persisted_export_bytes: Vec::new(),
             working,
             operations: vec![WorkspaceOperation::ImportEdid {
                 source: source.as_ref().display().to_string(),
             }],
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
+            undo_stack: VecDeque::new(),
+            redo_stack: VecDeque::new(),
         })
     }
 
     pub fn parsed(&self) -> &EdidData {
         &self.working
+    }
+
+    pub fn mark_persisted(&mut self) {
+        self.last_persisted_export_bytes = self.export_bytes();
+    }
+
+    #[cfg(any(feature = "gui", test))]
+    pub fn has_unsaved_edits(&self) -> bool {
+        self.export_bytes() != self.last_persisted_export_bytes
     }
 
     #[cfg(any(feature = "gui", test))]
@@ -120,53 +135,73 @@ impl EdidWorkspace {
     }
 
     pub fn undo(&mut self) -> Result<bool, WorkspaceError> {
-        let Some(previous) = self.undo_stack.pop() else {
-            return Ok(false);
-        };
-        let current = WorkspaceSnapshot {
-            raw: self.working.raw.clone(),
-            operations: self.operations.clone(),
-        };
-        let parsed = parse_edid(previous.raw)?;
-        self.redo_stack.push(current);
-        self.working = parsed;
-        self.operations = previous.operations;
-        Ok(true)
+        self.step_history(false)
     }
 
     pub fn redo(&mut self) -> Result<bool, WorkspaceError> {
-        let Some(next) = self.redo_stack.pop() else {
+        self.step_history(true)
+    }
+
+    fn step_history(&mut self, forward: bool) -> Result<bool, WorkspaceError> {
+        let target = if forward {
+            self.redo_stack.pop_back()
+        } else {
+            self.undo_stack.pop_back()
+        };
+        let Some(snapshot) = target else {
             return Ok(false);
         };
         let current = WorkspaceSnapshot {
             raw: self.working.raw.clone(),
             operations: self.operations.clone(),
         };
-        let parsed = parse_edid(next.raw)?;
-        self.undo_stack.push(current);
+        let parsed = parse_edid(snapshot.raw)?;
+        if forward {
+            self.undo_stack.push_back(current);
+        } else {
+            self.redo_stack.push_back(current);
+        }
         self.working = parsed;
-        self.operations = next.operations;
+        self.operations = snapshot.operations;
         Ok(true)
     }
 
     fn push_undo_snapshot(&mut self) {
         if self.undo_stack.len() >= MAX_UNDO_HISTORY {
-            self.undo_stack.remove(0);
+            self.undo_stack.pop_front();
         }
-        self.undo_stack.push(WorkspaceSnapshot {
+        self.undo_stack.push_back(WorkspaceSnapshot {
             raw: self.working.raw.clone(),
             operations: self.operations.clone(),
         });
         self.redo_stack.clear();
     }
 
-    pub fn set_vrr_range(&mut self, range: crate::edid::VrrRange) -> Result<(), WorkspaceError> {
-        let raw = crate::edid::patch_vrr_range(&self.working.raw, range)?;
+    fn commit_raw(
+        &mut self,
+        raw: Vec<u8>,
+        op: WorkspaceOperation,
+        replace_ops: bool,
+    ) -> Result<bool, WorkspaceError> {
         let parsed = parse_edid(raw)?;
+        if parsed.raw == self.working.raw && !replace_ops {
+            return Ok(false);
+        }
+        if replace_ops && parsed.raw == self.working.raw {
+            return Ok(false);
+        }
         self.push_undo_snapshot();
         self.working = parsed;
-        self.operations
-            .push(WorkspaceOperation::SetVrrRange { range });
+        if replace_ops {
+            self.operations.clear();
+        }
+        self.operations.push(op);
+        Ok(true)
+    }
+
+    pub fn set_vrr_range(&mut self, range: crate::edid::VrrRange) -> Result<(), WorkspaceError> {
+        let raw = crate::edid::patch_vrr_range(&self.working.raw, range)?;
+        let _ = self.commit_raw(raw, WorkspaceOperation::SetVrrRange { range }, false)?;
         Ok(())
     }
 
@@ -176,11 +211,7 @@ impl EdidWorkspace {
 
     pub fn add_dtd(&mut self, timing: TimingDescriptor) -> Result<DtdLocation, WorkspaceError> {
         let (raw, location) = insert_detailed_timing(&self.working.raw, &timing)?;
-        let parsed = parse_edid(raw)?;
-        self.push_undo_snapshot();
-        self.working = parsed;
-        self.operations
-            .push(WorkspaceOperation::AddDtd { location, timing });
+        let _ = self.commit_raw(raw, WorkspaceOperation::AddDtd { location, timing }, false)?;
         Ok(location)
     }
 
@@ -191,11 +222,7 @@ impl EdidWorkspace {
     ) -> Result<DtdLocation, WorkspaceError> {
         let (raw, location) =
             insert_cta_detailed_timing(&self.working.raw, extension_index, &timing)?;
-        let parsed = parse_edid(raw)?;
-        self.push_undo_snapshot();
-        self.working = parsed;
-        self.operations
-            .push(WorkspaceOperation::AddDtd { location, timing });
+        let _ = self.commit_raw(raw, WorkspaceOperation::AddDtd { location, timing }, false)?;
         Ok(location)
     }
 
@@ -205,41 +232,107 @@ impl EdidWorkspace {
         timing: TimingDescriptor,
     ) -> Result<(), WorkspaceError> {
         let raw = patch_detailed_timing(&self.working.raw, location, &timing)?;
-        let parsed = parse_edid(raw)?;
-        self.push_undo_snapshot();
-        self.working = parsed;
-        self.operations
-            .push(WorkspaceOperation::ReplaceDtd { location, timing });
+        let _ = self.commit_raw(
+            raw,
+            WorkspaceOperation::ReplaceDtd { location, timing },
+            false,
+        )?;
         Ok(())
     }
 
     pub fn delete_dtd(&mut self, location: DtdLocation) -> Result<(), WorkspaceError> {
         let raw = delete_detailed_timing(&self.working.raw, location)?;
+        let _ = self.commit_raw(raw, WorkspaceOperation::DeleteDtd { location }, false)?;
+        Ok(())
+    }
+
+    pub fn delete_all_dtds(&mut self) -> Result<usize, WorkspaceError> {
+        let locations: Vec<DtdLocation> =
+            self.dtds()?.into_iter().map(|row| row.location).collect();
+        if locations.is_empty() {
+            return Ok(0);
+        }
+        let mut raw = self.working.raw.clone();
+        let mut ops = Vec::with_capacity(locations.len());
+        for location in locations.into_iter().rev() {
+            raw = delete_detailed_timing(&raw, location)?;
+            ops.push(WorkspaceOperation::DeleteDtd { location });
+        }
         let parsed = parse_edid(raw)?;
+        let count = ops.len();
         self.push_undo_snapshot();
         self.working = parsed;
-        self.operations
-            .push(WorkspaceOperation::DeleteDtd { location });
-        Ok(())
+        self.operations.extend(ops);
+        Ok(count)
+    }
+
+    pub fn delete_all_cta_dtds(&mut self) -> Result<usize, WorkspaceError> {
+        let locations: Vec<DtdLocation> = self
+            .cta_dtd_slots()?
+            .into_iter()
+            .filter(|slot| slot.timing.is_some())
+            .map(|slot| DtdLocation::Cta {
+                extension_index: slot.extension_index,
+                slot: slot.slot,
+            })
+            .collect();
+        if locations.is_empty() {
+            return Ok(0);
+        }
+        let mut raw = self.working.raw.clone();
+        let mut ops = Vec::with_capacity(locations.len());
+        for location in locations.into_iter().rev() {
+            raw = delete_detailed_timing(&raw, location)?;
+            ops.push(WorkspaceOperation::DeleteDtd { location });
+        }
+        let parsed = parse_edid(raw)?;
+        let count = ops.len();
+        self.push_undo_snapshot();
+        self.working = parsed;
+        self.operations.extend(ops);
+        Ok(count)
     }
 
     pub fn delete_standard_timing(&mut self, slot: usize) -> Result<(), WorkspaceError> {
         let raw = delete_standard_timing(&self.working.raw, slot)?;
+        let _ = self.commit_raw(
+            raw,
+            WorkspaceOperation::DeleteStandardTiming { slot },
+            false,
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_all_standard_timings(&mut self) -> Result<usize, WorkspaceError> {
+        let slots: Vec<usize> = self
+            .standard_timings()?
+            .into_iter()
+            .map(|row| row.slot)
+            .collect();
+        if slots.is_empty() {
+            return Ok(0);
+        }
+        let mut raw = self.working.raw.clone();
+        let mut ops = Vec::with_capacity(slots.len());
+        for slot in slots {
+            raw = delete_standard_timing(&raw, slot)?;
+            ops.push(WorkspaceOperation::DeleteStandardTiming { slot });
+        }
         let parsed = parse_edid(raw)?;
+        let count = ops.len();
         self.push_undo_snapshot();
         self.working = parsed;
-        self.operations
-            .push(WorkspaceOperation::DeleteStandardTiming { slot });
-        Ok(())
+        self.operations.extend(ops);
+        Ok(count)
     }
 
     pub fn add_standard_timing(&mut self, timing: StandardTiming) -> Result<usize, WorkspaceError> {
         let (raw, slot) = insert_standard_timing(&self.working.raw, &timing)?;
-        let parsed = parse_edid(raw)?;
-        self.push_undo_snapshot();
-        self.working = parsed;
-        self.operations
-            .push(WorkspaceOperation::AddStandardTiming { slot, timing });
+        let _ = self.commit_raw(
+            raw,
+            WorkspaceOperation::AddStandardTiming { slot, timing },
+            false,
+        )?;
         Ok(slot)
     }
 
@@ -249,11 +342,11 @@ impl EdidWorkspace {
         timing: StandardTiming,
     ) -> Result<(), WorkspaceError> {
         let raw = patch_standard_timing(&self.working.raw, slot, &timing)?;
-        let parsed = parse_edid(raw)?;
-        self.push_undo_snapshot();
-        self.working = parsed;
-        self.operations
-            .push(WorkspaceOperation::ReplaceStandardTiming { slot, timing });
+        let _ = self.commit_raw(
+            raw,
+            WorkspaceOperation::ReplaceStandardTiming { slot, timing },
+            false,
+        )?;
         Ok(())
     }
 
@@ -279,11 +372,7 @@ impl EdidWorkspace {
         let raw = swap_detailed_timings(&self.working.raw, current.location, target.location)?;
         let from = current.location;
         let to = target.location;
-        let parsed = parse_edid(raw)?;
-        self.push_undo_snapshot();
-        self.working = parsed;
-        self.operations
-            .push(WorkspaceOperation::ReorderDtd { from, to });
+        let _ = self.commit_raw(raw, WorkspaceOperation::ReorderDtd { from, to }, false)?;
         Ok(target_index)
     }
 
@@ -291,11 +380,7 @@ impl EdidWorkspace {
         if self.original_raw.is_empty() {
             return Err(WorkspaceError::NoOriginalEdid);
         }
-        let parsed = parse_edid(self.original_raw.clone())?;
-        self.push_undo_snapshot();
-        self.working = parsed;
-        self.operations.clear();
-        self.operations.push(WorkspaceOperation::Reset);
+        let _ = self.commit_raw(self.original_raw.clone(), WorkspaceOperation::Reset, true)?;
         Ok(())
     }
 
@@ -304,14 +389,14 @@ impl EdidWorkspace {
         raw: Vec<u8>,
         source: impl AsRef<Path>,
     ) -> Result<(), WorkspaceError> {
-        let parsed = parse_edid(raw)?;
-        self.push_undo_snapshot();
-        self.working = parsed;
         // Earlier edits applied to the replaced EDID no longer describe it.
-        self.operations.clear();
-        self.operations.push(WorkspaceOperation::ImportEdid {
-            source: source.as_ref().display().to_string(),
-        });
+        let _ = self.commit_raw(
+            raw,
+            WorkspaceOperation::ImportEdid {
+                source: source.as_ref().display().to_string(),
+            },
+            true,
+        )?;
         Ok(())
     }
 
@@ -948,5 +1033,92 @@ mod tests {
         assert!(workspace.redo().expect("redo add"));
         assert_eq!(workspace.dtds().unwrap().len(), 1);
         assert!(workspace.has_changes());
+    }
+
+    #[test]
+    fn unsaved_edits_ignores_untouched_stereo_and_tracks_persisted_state() {
+        let mut raw = minimal_base_edid(0);
+        // Add a DTD with a stereo bit set (byte 17 bit 5 = 1: field sequential stereo).
+        let loc = insert_detailed_timing(&raw, &sample_timing()).unwrap().1;
+        raw = patch_detailed_timing(&raw, loc, &sample_timing()).unwrap();
+        raw[54 + 17] |= 0x20;
+        let sum: u8 = raw[..127].iter().fold(0u8, |acc, b| acc.wrapping_add(*b));
+        raw[127] = sum.wrapping_neg();
+
+        let mut workspace = EdidWorkspace::new(raw).expect("workspace");
+        assert!(workspace.has_changes());
+        assert!(!workspace.has_unsaved_edits());
+
+        workspace.add_dtd(sample_timing()).expect("add dtd");
+        assert!(workspace.has_unsaved_edits());
+
+        workspace.mark_persisted();
+        assert!(!workspace.has_unsaved_edits());
+
+        // No-op replace/reset when unchanged should not push undo snapshots.
+        let mut clean = EdidWorkspace::new(minimal_base_edid(0)).expect("clean");
+        clean.reset().expect("noop reset");
+        assert!(!clean.can_undo());
+        let loc = clean.add_dtd(sample_timing()).expect("add");
+        clean
+            .replace_dtd(loc, sample_timing())
+            .expect("noop replace");
+        assert!(clean.undo().expect("single undo"));
+        assert!(!clean.can_undo());
+    }
+
+    #[test]
+    fn atomic_bulk_deletes_undo_in_one_step_and_history_caps_at_64() {
+        let mut workspace = EdidWorkspace::new(minimal_base_edid(0)).expect("workspace");
+        workspace.add_dtd(sample_timing()).unwrap();
+        workspace.add_dtd(sample_timing()).unwrap();
+        workspace
+            .add_standard_timing(StandardTiming {
+                slot: 0,
+                width: 1920,
+                height: 1080,
+                refresh_hz: 60,
+                aspect: StandardTimingAspect::SixteenNine,
+            })
+            .unwrap();
+        workspace
+            .add_standard_timing(StandardTiming {
+                slot: 1,
+                width: 1280,
+                height: 720,
+                refresh_hz: 60,
+                aspect: StandardTimingAspect::SixteenNine,
+            })
+            .unwrap();
+
+        assert_eq!(workspace.delete_all_dtds().unwrap(), 2);
+        assert!(workspace.dtds().unwrap().is_empty());
+        assert!(workspace.undo().unwrap());
+        assert_eq!(workspace.dtds().unwrap().len(), 2);
+
+        assert_eq!(workspace.delete_all_standard_timings().unwrap(), 2);
+        assert!(workspace.standard_timings().unwrap().is_empty());
+        assert!(workspace.undo().unwrap());
+        assert_eq!(workspace.standard_timings().unwrap().len(), 2);
+
+        // New edit clears redo stack.
+        assert!(workspace.can_redo());
+        workspace.reset().unwrap();
+        assert!(!workspace.can_redo());
+
+        // Push > MAX_UNDO_HISTORY edits and verify eviction caps at 64.
+        let mut cap_ws = EdidWorkspace::new(minimal_base_edid(0)).expect("cap_ws");
+        let loc = cap_ws.add_dtd(sample_timing()).unwrap();
+        let mut t = sample_timing();
+        for i in 1..=70u16 {
+            t.h_front_porch = 48 + i;
+            t.h_blanking = t.h_front_porch + t.h_sync_width + t.h_back_porch;
+            cap_ws.replace_dtd(loc, t.clone()).unwrap();
+        }
+        let mut undos = 0;
+        while cap_ws.undo().unwrap() {
+            undos += 1;
+        }
+        assert_eq!(undos, MAX_UNDO_HISTORY);
     }
 }

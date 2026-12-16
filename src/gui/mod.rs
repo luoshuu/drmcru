@@ -1,5 +1,8 @@
+mod chrome;
 mod editors;
+mod modals;
 mod shell;
+mod tables;
 pub(crate) mod theme;
 pub(crate) mod timing_visuals;
 
@@ -7,8 +10,10 @@ use crate::cli::{LaunchOptions, ThemePreference};
 use crate::models::Monitor;
 use anyhow::{Result, bail};
 use gpui_kit::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use std::cell::RefCell;
 use std::env;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 pub fn preflight_gui() -> Result<()> {
@@ -29,7 +34,7 @@ fn preflight_gui_with(has_wayland: bool, has_x11: bool, has_vulkan_icd: bool) ->
 }
 
 fn detect_vulkan_icd() -> bool {
-    for var in ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"] {
+    for var in ["VK_DRIVER_FILES", "VK_ADD_DRIVER_FILES", "VK_ICD_FILENAMES"] {
         if let Some(value) = env::var_os(var)
             && !value.is_empty()
         {
@@ -37,13 +42,25 @@ fn detect_vulkan_icd() -> bool {
         }
     }
 
-    [
-        "/usr/share/vulkan/icd.d",
-        "/etc/vulkan/icd.d",
-        "/usr/local/share/vulkan/icd.d",
-    ]
-    .iter()
-    .any(|dir| directory_has_json(Path::new(dir)))
+    let mut dirs = vec![
+        PathBuf::from("/usr/share/vulkan/icd.d"),
+        PathBuf::from("/etc/vulkan/icd.d"),
+        PathBuf::from("/usr/local/share/vulkan/icd.d"),
+        PathBuf::from("/run/opengl-driver/share/vulkan/icd.d"),
+    ];
+
+    if let Some(xdg_data_home) = env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(xdg_data_home).join("vulkan/icd.d"));
+    }
+    for var in ["XDG_DATA_DIRS", "XDG_CONFIG_DIRS"] {
+        if let Some(paths) = env::var_os(var) {
+            for base in env::split_paths(&paths) {
+                dirs.push(base.join("vulkan/icd.d"));
+            }
+        }
+    }
+
+    dirs.iter().any(|dir| directory_has_json(dir))
 }
 
 fn directory_has_json(dir: &Path) -> bool {
@@ -65,6 +82,9 @@ pub fn run(monitors: Vec<Monitor>, options: LaunchOptions) -> Result<()> {
         "drmcru"
     };
 
+    let open_error: Rc<RefCell<Option<anyhow::Error>>> = Rc::new(RefCell::new(None));
+    let open_error_handle = Rc::clone(&open_error);
+
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         let initial_theme = theme::apply_theme(options.theme, cx);
@@ -82,7 +102,7 @@ pub fn run(monitors: Vec<Monitor>, options: LaunchOptions) -> Result<()> {
             ..Default::default()
         };
 
-        let (_, shell_entity) = gpui_kit::open_window(window_options, cx, |window, cx| {
+        let (_, shell_entity) = match gpui_kit::open_window(window_options, cx, |window, cx| {
             cx.new(|cx| {
                 shell::DrmcruShell::new(
                     monitors,
@@ -93,47 +113,94 @@ pub fn run(monitors: Vec<Monitor>, options: LaunchOptions) -> Result<()> {
                     cx,
                 )
             })
-        })
-        .expect("failed to open drmcru GUI window");
+        }) {
+            Ok(window_and_shell) => window_and_shell,
+            Err(err) => {
+                *open_error_handle.borrow_mut() = Some(err);
+                cx.quit();
+                return;
+            }
+        };
 
-        // Watch Omarchy theme changes and poll async pkexec install completion.
+        // Poll async pkexec install completion on a 250ms cadence and watch
+        // Omarchy/Hyprland theme changes off the main UI thread.
         let mut last_omarchy = theme::omarchy_colors_snapshot();
         let mut last_rounding = theme::detect_hyprland_rounding();
         cx.spawn(async move |cx| {
+            let mut tick: u64 = 0;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(250))
                     .await;
+                tick = tick.wrapping_add(1);
 
                 let mut should_continue = true;
+                let mut pref = ThemePreference::Auto;
                 cx.update(|cx| {
                     if cx.windows().is_empty() {
                         should_continue = false;
                         return;
                     }
 
-                    let pref = shell_entity.update(cx, |shell, cx| {
+                    pref = shell_entity.update(cx, |shell, cx| {
                         shell.poll_background_tasks(cx);
                         shell.theme_preference()
                     });
-
-                    if pref == ThemePreference::Auto {
-                        let current_omarchy = theme::omarchy_colors_snapshot();
-                        let current_rounding = theme::detect_hyprland_rounding();
-                        if current_omarchy != last_omarchy || current_rounding != last_rounding {
-                            last_omarchy = current_omarchy;
-                            last_rounding = current_rounding;
-                            let resolved = theme::apply_theme(pref, cx);
-                            shell_entity.update(cx, |shell, cx| {
-                                shell.set_theme_label(resolved.source_label, cx);
-                            });
-                            cx.refresh_windows();
-                        }
-                    }
                 });
 
                 if !should_continue {
                     break;
+                }
+
+                if pref == ThemePreference::Auto && tick.is_multiple_of(4) {
+                    let check_rounding = tick.is_multiple_of(12);
+                    let last_rounding_copy = last_rounding;
+                    let (current_omarchy, current_rounding) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let omarchy = theme::omarchy_colors_snapshot();
+                            let rounding = if check_rounding {
+                                theme::detect_hyprland_rounding()
+                            } else {
+                                last_rounding_copy
+                            };
+                            (omarchy, rounding)
+                        })
+                        .await;
+
+                    if current_omarchy != last_omarchy || current_rounding != last_rounding {
+                        let rounding = if current_omarchy != last_omarchy && !check_rounding {
+                            cx.background_executor()
+                                .spawn(async move { theme::detect_hyprland_rounding() })
+                                .await
+                        } else {
+                            current_rounding
+                        };
+                        last_omarchy = current_omarchy;
+                        last_rounding = rounding;
+                        let parsed = last_omarchy
+                            .as_deref()
+                            .and_then(theme::parse_omarchy_colors);
+                        cx.update(|cx| {
+                            if cx.windows().is_empty() {
+                                should_continue = false;
+                                return;
+                            }
+                            let resolved = theme::apply_resolved_theme(
+                                pref,
+                                parsed.as_ref(),
+                                last_rounding,
+                                cx,
+                            );
+                            shell_entity.update(cx, |shell, cx| {
+                                shell.set_theme_label(resolved.source_label, cx);
+                            });
+                            cx.refresh_windows();
+                        });
+                        if !should_continue {
+                            break;
+                        }
+                    }
                 }
             }
         })
@@ -146,6 +213,10 @@ pub fn run(monitors: Vec<Monitor>, options: LaunchOptions) -> Result<()> {
         })
         .detach();
     });
+
+    if let Some(err) = open_error.borrow_mut().take() {
+        return Err(err);
+    }
 
     Ok(())
 }

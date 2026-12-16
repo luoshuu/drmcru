@@ -25,23 +25,54 @@ pub fn export_workspace_edid(
     hyprland_mode: &str,
     output_dir: &Path,
 ) -> Result<ExportResult, ExportError> {
+    let path = output_dir.join(custom_edid_file_name(&monitor.connector));
+    export_workspace_edid_to_path(monitor, workspace, hyprland_mode, &path)
+}
+
+pub fn export_workspace_edid_to_path(
+    monitor: &Monitor,
+    workspace: &EdidWorkspace,
+    hyprland_mode: &str,
+    edid_path: &Path,
+) -> Result<ExportResult, ExportError> {
     let connector = &monitor.connector;
     let file_name = custom_edid_file_name(connector);
-    let path = output_dir.join(&file_name);
-    let instructions_path = output_dir.join(instructions_file_name(connector));
+    let parent = edid_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let stem = edid_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty());
+    let instructions_name = match stem {
+        Some(stem) => format!("{stem}_instructions.txt"),
+        None => instructions_file_name(connector),
+    };
+    let instructions_path = parent.join(instructions_name);
     let plan = build_export_plan_for_monitor_mode(monitor, file_name, hyprland_mode);
 
-    fs::write(&path, workspace.export_bytes()).map_err(|source| ExportError::Write {
-        path: path.clone(),
+    fs::write(edid_path, workspace.export_bytes()).map_err(|source| ExportError::Write {
+        path: edid_path.to_path_buf(),
         source,
     })?;
-    write_instructions(&instructions_path, &path, &plan)?;
+    write_instructions(&instructions_path, edid_path, &plan)?;
 
     Ok(ExportResult {
-        path,
+        path: edid_path.to_path_buf(),
         instructions_path,
         plan,
     })
+}
+
+#[cfg(any(feature = "gui", test))]
+pub fn format_monitor_rule_for_mode(monitor: &Monitor, hyprland_mode: &str) -> String {
+    build_export_plan_for_monitor_mode(
+        monitor,
+        custom_edid_file_name(&monitor.connector),
+        hyprland_mode,
+    )
+    .hyprland_rule
 }
 
 pub fn export_instructions(edid_path: &Path, plan: &ExportPlan) -> String {
@@ -379,5 +410,51 @@ mod tests {
             assert!(rule.contains("position = \"2560x0\""));
             assert!(rule.contains("scale = 1.25"));
         }
+    }
+
+    #[test]
+    fn export_to_explicit_path_preserves_chosen_filename_and_instructions() {
+        let dir =
+            std::env::temp_dir().join(format!("drmcru-export-path-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut raw = vec![0u8; 128];
+        raw[0..8].copy_from_slice(&[0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]);
+        raw[18] = 1;
+        raw[19] = 4;
+        for block in 0..4 {
+            raw[54 + block * 18 + 3] = 0x10;
+        }
+        let sum: u8 = raw[..127].iter().fold(0u8, |acc, b| acc.wrapping_add(*b));
+        raw[127] = sum.wrapping_neg();
+
+        let workspace = EdidWorkspace::new(raw).unwrap();
+        let monitor = Monitor {
+            connector: "DP-1".to_string(),
+            drm_path: None,
+            status: ConnectorStatus::Connected,
+            hyprland: None,
+            edid: None,
+        };
+        let target = dir.join("240hz_test.bin");
+        let result =
+            export_workspace_edid_to_path(&monitor, &workspace, "1920x1080@240.00", &target)
+                .unwrap();
+
+        assert_eq!(result.path, target);
+        assert_eq!(
+            result.instructions_path,
+            dir.join("240hz_test_instructions.txt")
+        );
+        assert!(result.path.is_file());
+        assert!(result.instructions_path.is_file());
+        assert_eq!(result.plan.edid_file_name, "drmcru_custom_DP-1.bin");
+        assert_eq!(
+            format_monitor_rule_for_mode(&monitor, "1920x1080@240.00"),
+            result.plan.hyprland_rule
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
