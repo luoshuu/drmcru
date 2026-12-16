@@ -12,7 +12,7 @@ use crate::export::{custom_edid_file_name, export_workspace_edid};
 use crate::hyprland::{self, ModeRequest};
 use crate::hyprland_config::{self, MonitorRuleInspection};
 use crate::install::{self, InstallPlan, InstallPreview, UninstallPlan, UninstallPreview};
-use crate::models::{CtaVideoDescriptor, StandardTiming, StandardTimingAspect};
+use crate::models::{CtaVideoDescriptor, StandardTiming, StandardTimingAspect, TimingDescriptor};
 use crate::validation::{TimingWarningSeverity, internal_panel_scaling_warning, validate_timing};
 use crate::workspace::{EdidWorkspace, MoveDirection, format_location};
 use std::fs;
@@ -81,18 +81,15 @@ impl AppState {
         }
     }
     pub(crate) fn open_detailed_editor(&mut self, mode: EditorMode) {
-        self.import_dialog = None;
-        self.details_dialog = None;
-        self.standard_editor = None;
-        self.export_confirm_dialog = None;
-        self.export_dialog = None;
         let timing = match mode {
-            EditorMode::Add | EditorMode::AddCta { .. } => self.draft_timing.clone(),
+            EditorMode::Add | EditorMode::AddCta { .. } => {
+                self.default_timing_for_selected_monitor()
+            }
             EditorMode::Edit { index, .. } => self
                 .working_dtds()
                 .get(index)
                 .map(|row| row.timing.clone())
-                .unwrap_or_else(|| self.draft_timing.clone()),
+                .unwrap_or_else(|| self.default_timing_for_selected_monitor()),
             EditorMode::EditCta { location, .. } => self
                 .working_cta_dtd_slots()
                 .into_iter()
@@ -103,8 +100,17 @@ impl AppState {
                     } == location
                 })
                 .and_then(|row| row.timing.clone())
-                .unwrap_or_else(|| self.draft_timing.clone()),
+                .unwrap_or_else(|| self.default_timing_for_selected_monitor()),
         };
+        self.open_detailed_editor_with_timing(timing, mode);
+    }
+
+    fn open_detailed_editor_with_timing(&mut self, timing: TimingDescriptor, mode: EditorMode) {
+        self.import_dialog = None;
+        self.details_dialog = None;
+        self.standard_editor = None;
+        self.export_confirm_dialog = None;
+        self.export_dialog = None;
         self.detailed_editor = Some(DetailedResolutionEditor::from_timing(timing, mode));
         self.status = "Editing detailed resolution. Tab changes field, Enter applies, Esc cancels."
             .to_string();
@@ -449,9 +455,8 @@ impl AppState {
         };
 
         self.detailed_clipboard = Some(row.timing.clone());
-        self.draft_timing = row.timing.clone();
         self.status = format!(
-            "Copied {}. Press p or Add to paste it into a new detailed timing.",
+            "Copied {}. Press p or Paste to insert it into a new detailed timing.",
             row.timing.hyprland_mode()
         );
     }
@@ -462,15 +467,17 @@ impl AppState {
             return;
         };
 
-        self.draft_timing = timing;
         if self.focus == FocusArea::Extension {
-            self.open_extension_add_editor();
-            if self.detailed_editor.is_some() {
-                self.status =
-                    "Pasting copied detailed timing into the selected CTA slot.".to_string();
-            }
+            let Some((extension_index, slot)) = self.selected_or_first_free_cta_slot() else {
+                self.status = "No free CTA extension DTD slot is available.".to_string();
+                return;
+            };
+            self.open_detailed_editor_with_timing(timing, EditorMode::AddCta { extension_index });
+            self.status = format!(
+                "Pasting copied detailed timing into CTA-861 extension {extension_index} slot {slot}."
+            );
         } else {
-            self.open_detailed_editor(EditorMode::Add);
+            self.open_detailed_editor_with_timing(timing, EditorMode::Add);
             self.status = "Pasting copied detailed timing into a new editable slot.".to_string();
         }
     }
@@ -538,7 +545,6 @@ impl AppState {
                     return;
                 };
                 self.detailed_clipboard = Some(timing.clone());
-                self.draft_timing = timing.clone();
                 self.status = format!(
                     "Copied CTA extension {} slot {}: {}.",
                     row.extension_index,
@@ -548,7 +554,6 @@ impl AppState {
             }
             Some(ExtensionRow::DisplayIdDtd(row)) => {
                 self.detailed_clipboard = Some(row.timing.clone());
-                self.draft_timing = row.timing.clone();
                 self.status = format!(
                     "Copied DisplayID extension {} DTD {}: {}.",
                     row.extension_index,
@@ -768,6 +773,7 @@ impl AppState {
                 self.detailed_scroll = 0;
                 self.standard_scroll = 0;
                 self.extension_scroll = 0;
+                self.draft_timing = self.default_timing_for_selected_monitor();
                 self.status = "Reset working EDID to the original monitor EDID.".to_string();
             }
             Err(error) => {
@@ -981,6 +987,7 @@ impl AppState {
                 self.extension_scroll = 0;
                 self.import_dialog = None;
                 self.details_dialog = None;
+                self.draft_timing = self.default_timing_for_selected_monitor();
                 self.status = format!("Imported EDID from {} into workspace.", path.display());
             }
             Err(error) => {

@@ -139,7 +139,7 @@ impl AppState {
                 .to_string()
         };
 
-        Self {
+        let mut app = Self {
             monitors,
             workspaces,
             override_statuses,
@@ -153,13 +153,7 @@ impl AppState {
             standard_scroll: 0,
             extension_scroll: 0,
             focus: FocusArea::Detailed,
-            draft_timing: cvt_reduced_blanking(CvtRequest {
-                width: 2560,
-                height: 1440,
-                refresh_hz: 144.0,
-                interlaced: false,
-            })
-            .expect("CVT-RB timing for 2560x1440@144 is valid"),
+            draft_timing: fallback_baseline_timing(),
             detailed_clipboard: None,
             detailed_editor: None,
             standard_editor: None,
@@ -177,7 +171,9 @@ impl AppState {
             pending_system_action: None,
             install_receiver: None,
             status,
-        }
+        };
+        app.draft_timing = app.default_timing_for_selected_monitor();
+        app
     }
 
     pub(crate) fn selected_monitor(&self) -> Option<&Monitor> {
@@ -435,6 +431,114 @@ impl AppState {
         self.detailed_scroll = 0;
         self.standard_scroll = 0;
         self.extension_scroll = 0;
+        self.draft_timing = self.default_timing_for_selected_monitor();
+    }
+
+    pub(crate) fn default_timing_for_selected_monitor(&self) -> TimingDescriptor {
+        let working_dtds = self.working_dtds();
+        let displayid_dtds: Vec<TimingDescriptor> = self
+            .selected_edid()
+            .into_iter()
+            .flat_map(|edid| edid.displayid_blocks.iter())
+            .flat_map(|block| block.detailed_timings.iter())
+            .map(|row| row.timing.clone())
+            .collect();
+
+        // 1. Prefer an existing monitor DTD matching the live Hyprland mode so
+        //    real blanking, sync polarities, and active refresh rate are preserved.
+        let live_mode = self
+            .selected_monitor()
+            .and_then(|monitor| monitor.hyprland.as_ref())
+            .and_then(|hypr| Some((hypr.active_width?, hypr.active_height?, hypr.refresh_hz?)));
+
+        if let Some((live_w, live_h, live_hz)) = live_mode {
+            let best_live_match = working_dtds
+                .iter()
+                .map(|row| &row.timing)
+                .chain(displayid_dtds.iter())
+                .filter_map(|timing| {
+                    let refresh = timing.refresh_hz()?;
+                    if u32::from(timing.h_active) == live_w
+                        && u32::from(timing.v_active) == live_h
+                        && (refresh - live_hz).abs() <= 1.0
+                    {
+                        Some((timing, (refresh - live_hz).abs()))
+                    } else {
+                        None
+                    }
+                })
+                .min_by(|(_, diff_a), (_, diff_b)| diff_a.total_cmp(diff_b))
+                .map(|(timing, _)| timing);
+            if let Some(timing) = best_live_match {
+                return timing.clone();
+            }
+        }
+
+        // 2. Fall back to the monitor's preferred/native DTD (first working DTD).
+        if let Some(first) = working_dtds.first() {
+            return first.timing.clone();
+        }
+
+        // 3. Fall back to the first DisplayID detailed timing if present.
+        if let Some(first) = displayid_dtds.first() {
+            return first.clone();
+        }
+
+        // 4. Synthesize CVT-RB from the live Hyprland mode if no DTD exists.
+        if let Some((live_w, live_h, live_hz)) = live_mode
+            && let (Ok(width), Ok(height)) = (u16::try_from(live_w), u16::try_from(live_h))
+        {
+            if let Ok(timing) = cvt_reduced_blanking(CvtRequest {
+                width,
+                height,
+                refresh_hz: live_hz,
+                interlaced: false,
+            }) {
+                return timing;
+            }
+            if let Ok(timing) = cvt_reduced_blanking(CvtRequest {
+                width,
+                height,
+                refresh_hz: 60.0,
+                interlaced: false,
+            }) {
+                return timing;
+            }
+        }
+
+        // 5. Synthesize CVT-RB from the largest advertised Standard or Established timing.
+        let standard_candidate = self
+            .working_standard_timings()
+            .into_iter()
+            .map(|row| {
+                (
+                    row.timing.width,
+                    row.timing.height,
+                    f64::from(row.timing.refresh_hz),
+                )
+            })
+            .max_by_key(|(w, h, hz)| (u32::from(*w) * u32::from(*h), *hz as u32));
+        let established_candidate = self
+            .selected_edid()
+            .into_iter()
+            .flat_map(|edid| edid.established_timings.iter())
+            .filter(|timing| !timing.interlaced)
+            .map(|timing| (timing.width, timing.height, f64::from(timing.refresh_hz)))
+            .max_by_key(|(w, h, hz)| (u32::from(*w) * u32::from(*h), *hz as u32));
+
+        if let Some((width, height, refresh_hz)) = standard_candidate.or(established_candidate)
+            && let Ok(timing) = cvt_reduced_blanking(CvtRequest {
+                width,
+                height,
+                refresh_hz,
+                interlaced: false,
+            })
+        {
+            return timing;
+        }
+
+        // 6. Safe baseline when the connector has neither a readable EDID nor a live mode.
+        fallback_baseline_timing()
     }
 
     pub(crate) fn move_monitor(&mut self, delta: isize) {
@@ -650,6 +754,16 @@ impl AppState {
             }
         }
     }
+}
+
+fn fallback_baseline_timing() -> TimingDescriptor {
+    cvt_reduced_blanking(CvtRequest {
+        width: 1920,
+        height: 1080,
+        refresh_hz: 60.0,
+        interlaced: false,
+    })
+    .expect("CVT-RB timing for 1920x1080@60 is valid")
 }
 
 pub(crate) fn wrap_index(current: usize, len: usize, delta: isize) -> usize {
@@ -1232,5 +1346,97 @@ mod tests {
         assert_eq!(dialog.scroll, 8);
         dialog.scroll_by(-10_000);
         assert_eq!(dialog.scroll, 0);
+    }
+
+    #[test]
+    fn add_detailed_editor_seeds_from_selected_monitor_live_or_native_timing() {
+        let mut monitor = monitor_with_cta_dtd();
+        let dtd_240 = cvt_reduced_blanking(CvtRequest {
+            width: 1920,
+            height: 1080,
+            refresh_hz: 240.0,
+            interlaced: false,
+        })
+        .unwrap();
+        let mut ws = EdidWorkspace::new(monitor.edid.take().unwrap().raw).unwrap();
+        ws.add_dtd(dtd_240.clone()).unwrap();
+        monitor.edid = Some(parse_edid(ws.export_bytes()).unwrap());
+        monitor.hyprland = Some(crate::models::HyprlandMonitor {
+            id: Some(0),
+            name: "DP-1".to_string(),
+            description: "OMEN".to_string(),
+            make: Some("HP".to_string()),
+            model: Some("OMEN".to_string()),
+            serial: None,
+            active_width: Some(1920),
+            active_height: Some(1080),
+            refresh_hz: Some(239.76),
+            x: Some(0),
+            y: Some(0),
+            scale: Some(1.0),
+            available_modes: Vec::new(),
+            focused: true,
+        });
+
+        let mut app = AppState::new(vec![monitor]);
+        app.open_detailed_editor(editors::EditorMode::Add);
+        let seeded = app.detailed_editor.as_ref().unwrap().timing().unwrap();
+        assert_eq!(seeded.h_active, 1920);
+        assert_eq!(seeded.v_active, 1080);
+        assert!((seeded.refresh_hz().unwrap() - dtd_240.refresh_hz().unwrap()).abs() < 0.05);
+    }
+
+    #[test]
+    fn add_detailed_editor_updates_seed_when_switching_monitors_and_preserves_paste() {
+        let mut first_monitor = monitor_with_cta_dtd();
+        first_monitor.connector = "DP-1".to_string();
+        let dtd_1080 = cvt_reduced_blanking(CvtRequest {
+            width: 1920,
+            height: 1080,
+            refresh_hz: 240.0,
+            interlaced: false,
+        })
+        .unwrap();
+        let mut ws1 = EdidWorkspace::new(first_monitor.edid.take().unwrap().raw).unwrap();
+        ws1.add_dtd(dtd_1080.clone()).unwrap();
+        first_monitor.edid = Some(parse_edid(ws1.export_bytes()).unwrap());
+
+        let mut second_monitor = monitor_with_cta_dtd();
+        second_monitor.connector = "eDP-1".to_string();
+        let dtd_1600 = cvt_reduced_blanking(CvtRequest {
+            width: 2560,
+            height: 1600,
+            refresh_hz: 120.0,
+            interlaced: false,
+        })
+        .unwrap();
+        let mut ws2 = EdidWorkspace::new(second_monitor.edid.take().unwrap().raw).unwrap();
+        ws2.add_dtd(dtd_1600.clone()).unwrap();
+        second_monitor.edid = Some(parse_edid(ws2.export_bytes()).unwrap());
+
+        let mut app = AppState::new(vec![first_monitor, second_monitor]);
+
+        // Seed on monitor 0 matches monitor 0's resolution (1920x1080).
+        app.open_detailed_editor(editors::EditorMode::Add);
+        let first_seed = app.detailed_editor.as_ref().unwrap().timing().unwrap();
+        assert_eq!((first_seed.h_active, first_seed.v_active), (1920, 1080));
+        app.detailed_editor = None;
+
+        // Copy monitor 0's first DTD, then switch to monitor 1.
+        let copied_source = app.working_dtds()[0].timing.clone();
+        app.selected_detailed = Some(0);
+        app.copy_selected_detailed();
+        app.select_monitor(1);
+
+        // Plain Add on monitor 1 uses monitor 1's own resolution (2560x1600), not monitor 0's.
+        app.open_detailed_editor(editors::EditorMode::Add);
+        let second_seed = app.detailed_editor.as_ref().unwrap().timing().unwrap();
+        assert_eq!((second_seed.h_active, second_seed.v_active), (2560, 1600));
+        app.detailed_editor = None;
+
+        // Explicit Paste still inserts the copied timing from monitor 0.
+        app.paste_detailed_as_new();
+        let pasted = app.detailed_editor.as_ref().unwrap().timing().unwrap();
+        assert_eq!(pasted, copied_source);
     }
 }
