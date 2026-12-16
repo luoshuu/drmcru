@@ -1,26 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="drmcru">
-  <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#181c28"/>
-      <stop offset="100%" stop-color="#0f121a"/>
-    </linearGradient>
-    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#818cf8"/>
-    </linearGradient>
-  </defs>
-  <!-- App icon base -->
-  <rect x="8" y="8" width="112" height="112" rx="24" fill="url(#bg)" stroke="#2b3245" stroke-width="2"/>
-  <!-- Monitor bezel -->
-  <rect x="22" y="26" width="84" height="58" rx="8" fill="#131722" stroke="#94a3b8" stroke-width="3.5"/>
-  <!-- Active display timing area -->
-  <rect x="29" y="33" width="54" height="36" rx="3" fill="#1e293b" stroke="url(#accent)" stroke-width="2"/>
-  <!-- Blank / sync porch strips -->
-  <rect x="86" y="33" width="5" height="36" rx="1.5" fill="#f59e0b"/>
-  <rect x="94" y="33" width="5" height="36" rx="1.5" fill="#38bdf8"/>
-  <rect x="29" y="72" width="54" height="5" rx="1.5" fill="#818cf8"/>
-  <!-- Refresh timing pulse inside active frame -->
-  <polyline points="35,56 44,56 48,42 54,60 60,48 66,56 77,56" fill="none" stroke="#38bdf8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- Monitor stand -->
-  <path d="M56 84 L52 98 M72 84 L76 98 M42 98 L86 98" fill="none" stroke="#94a3b8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="drmcru">
+  <title>drmcru</title>
+  <rect x="48" y="48" width="416" height="416" rx="88" fill="#0b0d12" transform="translate(0 10)"/>
+  <rect x="48" y="48" width="416" height="416" rx="88" fill="#161922" stroke="#32384a" stroke-width="6"/>
+  <rect x="104" y="104" width="224" height="224" rx="28" fill="#e6ebf2"/>
+  <rect x="348" y="104" width="60" height="224" rx="22" fill="#3f475e"/>
+  <rect x="104" y="348" width="224" height="60" rx="22" fill="#3f475e"/>
+  <rect x="348" y="348" width="60" height="60" rx="22" fill="#7aa2f7"/>
 </svg>
