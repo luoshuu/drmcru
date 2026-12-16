@@ -6,7 +6,6 @@ declare -a BACKUP_ORIGINALS=() BACKUP_PATHS=() NEW_PATHS=() NEW_DIRS=()
 declare -a KERNEL_NAMES=() KERNEL_VERSIONS=() KEYS=() IMAGES=() IMAGE_KEYS=() IMAGE_NAMES=() DESTINATIONS=()
 declare -A KEY_SEEN=() ORIGINAL_CMDLINES=() EXPECTED_CMDLINES=()
 TX=""; MUTATED=0; SNAPSHOT_READY=0; COMMITTED=0; PACKAGE_LOCK_OWNED=0
-BACKUP_SUFFIX=".drmcru.$(date +%Y%m%d-%H%M%S-%N)-$$.bak"
 
 restore_boot() {
     local path relative original failed=0

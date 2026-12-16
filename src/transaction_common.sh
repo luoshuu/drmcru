@@ -1,5 +1,6 @@
 # Shared by both boot transactions. The generated prologue supplies DRM_ROOT,
-# OPERATION and CONNECTOR; the caller declares the backup arrays and suffix.
+# OPERATION and CONNECTOR; the caller declares the backup arrays.
+BACKUP_SUFFIX=".drmcru.$(date +%Y%m%d-%H%M%S-%N)-$$.bak"
 die() { echo "[ERR] $*" >&2; exit 1; }
 
 backup_file() {

@@ -9,7 +9,6 @@ shopt -s nullglob
 shopt -s inherit_errexit
 declare -a BACKUP_ORIGINALS=() BACKUP_PATHS=() NEW_PATHS=() NEW_DIRS=()
 TX=""; MUTATED=0; REBUILT=0; COMMITTED=0; PACKAGE_LOCK_OWNED=0
-BACKUP_SUFFIX=".drmcru.$(date +%Y%m%d-%H%M%S-%N)-$$.bak"
 
 finish() {
     local status="$?" failed=0 i
@@ -150,10 +149,12 @@ remove_legacy_mkinitcpio_entry
 for file in "${FIRMWARE_FILES[@]}"; do
     [ -f "$FIRMWARE_ROOT/$file" ] || die "Referenced EDID firmware is missing: $file"
     # Images are checked against this snapshot, not the mutable installed copy.
-    mkdir -p -- "$TX/firmware/${file%/*}"
-    cp -- "$FIRMWARE_ROOT/$file" "$TX/firmware/$file"
-    if [ "$OPERATION" = add ] && [ "$file" = "edid/$EDID_NAME" ]; then
-        cmp -s -- "$TX/edid.bin" "$TX/firmware/$file" || die "Installed EDID firmware differs from the authorized file"
+    if [ ! -f "$TX/firmware/$file" ]; then
+        [[ "$file" != */* ]] || mkdir -p -- "$TX/firmware/${file%/*}"
+        cp -- "$FIRMWARE_ROOT/$file" "$TX/firmware/$file"
+        if [ "$OPERATION" = add ] && [ "$file" = "edid/$EDID_NAME" ]; then
+            cmp -s -- "$TX/edid.bin" "$TX/firmware/$file" || die "Installed EDID firmware differs from the authorized file"
+        fi
     fi
     append_firmware() { local FIRMWARE_TARGET="$FIRMWARE_ROOT/$file"; update_mkinitcpio_dropin add; }
     append_firmware

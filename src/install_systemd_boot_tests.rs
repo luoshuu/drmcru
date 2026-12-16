@@ -95,10 +95,11 @@ for kernel in "$TEST_ROOT"/modules/*/; do
     for config in "$TEST_ROOT/mkinitcpio.conf.d/"*.conf; do source "$config"; done
     for file in "${FILES[@]}"; do
         relative="${file#"$TEST_ROOT/firmware-root/"}"
-        mkdir -p "$payload/usr/lib/firmware/${relative%/*}"
-        cp -- "$file" "$payload/usr/lib/firmware/$relative"
+        dest="$payload/usr/lib/firmware/$relative"
+        mkdir -p "${dest%/*}"
+        cp -- "$file" "$dest"
         if [ -e "$TEST_ROOT/wrong-firmware" ] && [ "$count" -eq 1 ]; then
-            printf stale > "$payload/usr/lib/firmware/$relative"
+            printf stale > "$dest"
         fi
     done
     image="$pkgbase-$count"
@@ -509,4 +510,19 @@ fn systemd_boot_previews_name_the_cmdline_dropin() {
     let lines =
         UninstallPreview::from_plan(&uninstall, BootBackend::OmarchySystemdBoot).summary_lines();
     assert!(lines.iter().any(|line| line.contains(CMDLINE_DROPIN)));
+}
+
+#[test]
+fn root_level_firmware_path_without_subdirectory_snapshots_cleanly() {
+    let fixture = Fixture::new();
+    fs::write(fixture.dir.join("firmware-root/custom.bin"), b"root-edid").unwrap();
+    fs::write(fixture.dropin(), "drm.edid_firmware=HDMI-A-1:custom.bin\n").unwrap();
+
+    success(&fixture.run(false, "DP-1"));
+    assert!(fixture.current_cmdline().contains("HDMI-A-1:custom.bin"));
+    assert!(
+        fixture
+            .current_cmdline()
+            .contains("DP-1:edid/drmcru_custom_DP-1.bin")
+    );
 }

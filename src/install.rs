@@ -561,10 +561,14 @@ fn inspect_omarchy_systemd_boot_support() -> SystemSupportReport {
             read_warnings.push(format!("{command} is required for verified automatic installation; manual Export remains available"));
         }
     }
-    if !Path::new(OMARCHY_BOOT_STORE).join("current").is_dir() {
-        read_warnings.push(format!(
-            "Omarchy's boot store was not found at {OMARCHY_BOOT_STORE}"
-        ));
+    match fs::metadata(Path::new(OMARCHY_BOOT_STORE).join("current")) {
+        Ok(meta) if meta.is_dir() => {}
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
+        _ => {
+            read_warnings.push(format!(
+                "Omarchy's boot store was not found at {OMARCHY_BOOT_STORE}"
+            ));
+        }
     }
     SystemSupportReport {
         backend: BootBackend::OmarchySystemdBoot,
@@ -926,6 +930,9 @@ fn boot_store_reference_stats(
                 {
                     matching += 1;
                 }
+            }
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                return (0, 0, true);
             }
             Err(error) => warnings.push(format!(
                 "Could not read boot image manifest {}: {error}",
