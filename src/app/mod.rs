@@ -1439,4 +1439,61 @@ mod tests {
         let pasted = app.detailed_editor.as_ref().unwrap().timing().unwrap();
         assert_eq!(pasted, copied_source);
     }
+
+    #[test]
+    fn editor_manual_lock_modes_copy_paste_modeline_revert_and_save_as_new() {
+        let mut app = AppState::new(vec![monitor_with_cta_dtd()]);
+        app.selected_detailed = Some(0);
+        app.edit_selected_detailed();
+
+        // Lock Totals: changing HFront adjusts HBack so HTotal stays constant.
+        let initial = app.detailed_editor.as_ref().unwrap().timing().unwrap();
+        {
+            let editor = app.detailed_editor.as_mut().unwrap();
+            editor.set_manual_lock(editors::ManualTimingLock::Totals);
+            editor.active_field = editors::EditorField::HFront;
+            let new_front = initial.h_front_porch + 8;
+            editor
+                .input_mut(editors::EditorField::HFront)
+                .set(new_front.to_string());
+            editor.after_text_edit(editors::EditorField::HFront);
+            let after = editor.timing().unwrap();
+            assert_eq!(after.h_total(), initial.h_total());
+            assert_eq!(after.h_back_porch, initial.h_back_porch - 8);
+            assert!(editor.can_revert());
+
+            // Lock Refresh: changing VTotal recalculates pixel clock instead of drifting refresh.
+            editor.revert();
+            assert!(!editor.can_revert());
+            editor.set_manual_lock(editors::ManualTimingLock::RefreshRate);
+            let before_hz = editor.timing().unwrap().refresh_hz().unwrap();
+            let new_vtotal = initial.v_total() + 40;
+            editor
+                .input_mut(editors::EditorField::VTotal)
+                .set(new_vtotal.to_string());
+            editor.after_text_edit(editors::EditorField::VTotal);
+            let after_refresh_lock = editor.timing().unwrap();
+            assert!((after_refresh_lock.refresh_hz().unwrap() - before_hz).abs() < 0.05);
+            assert!(after_refresh_lock.pixel_clock_khz > initial.pixel_clock_khz);
+        }
+
+        // Paste X11 Modeline directly into the open editor.
+        let modeline = "Modeline \"1920x1080_144\" 325.08 1920 1968 2000 2080 1080 1083 1088 1122 +hsync -vsync";
+        assert!(app.paste_into_detailed_editor(Some(modeline)));
+        let pasted = app.detailed_editor.as_ref().unwrap().timing().unwrap();
+        assert_eq!((pasted.h_active, pasted.v_active), (1920, 1080));
+        assert_eq!(pasted.pixel_clock_khz, 325_080);
+
+        // Save as New adds a second DTD without overwriting the original slot.
+        let count_before = app.working_dtds().len();
+        app.save_detailed_editor_as_new();
+        assert!(app.detailed_editor.is_none());
+        assert_eq!(app.working_dtds().len(), count_before + 1);
+
+        // Undo removes the duplicate; Redo restores it.
+        app.undo_workspace();
+        assert_eq!(app.working_dtds().len(), count_before);
+        app.redo_workspace();
+        assert_eq!(app.working_dtds().len(), count_before + 1);
+    }
 }

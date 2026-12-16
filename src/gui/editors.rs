@@ -1,12 +1,16 @@
 use super::shell::DrmcruShell;
-use super::timing_visuals::{render_bandwidth_card, render_timing_diagram};
-use crate::app::editors::{EditorField, EditorMode, ModalButton, StandardEditorMode};
-use crate::timings::TimingPreset;
+use super::timing_visuals::{render_bandwidth_card, render_scanout_card, render_timing_diagram};
+use crate::app::ModeKey;
+use crate::app::editors::{
+    EditorField, EditorMode, ManualTimingLock, ModalButton, StandardEditorMode,
+};
+use crate::timings::{TimingPreset, format_dtd_hex, format_modeline};
 use crate::validation::{TimingWarningSeverity, validate_timing};
+use crate::workspace::format_location;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -300,16 +304,49 @@ impl DrmcruShell {
         let bindings = self.editors.detailed.as_ref()?;
 
         let active_preset = editor.preset();
+        let active_lock = editor.manual_lock();
+        let can_revert = editor.can_revert();
+        let is_edit_mode = matches!(
+            editor.mode,
+            EditorMode::Edit { .. } | EditorMode::EditCta { .. }
+        );
+        let source_note = editor.source_note().map(str::to_string);
+        let max_edid_hz = editor.max_refresh_for_clock_khz(655_350);
+        let current_refresh = editor
+            .timing()
+            .ok()
+            .and_then(|timing| timing.refresh_hz())
+            .unwrap_or(60.0);
         let h_pos = editor.h_sync_positive();
         let v_pos = editor.v_sync_positive();
         let interlaced = editor.interlaced();
         let timing_result = editor.timing();
+        let location_label = match editor.mode {
+            EditorMode::Add => "New editable DTD slot".to_string(),
+            EditorMode::AddCta { extension_index } => {
+                format!("New CTA-861 ext {extension_index} DTD slot")
+            }
+            EditorMode::Edit { location, .. } | EditorMode::EditCta { location, .. } => {
+                format_location(location)
+            }
+        };
         let subtitle = match editor.mode {
             EditorMode::Add => "Add a new Detailed Timing Descriptor",
             EditorMode::AddCta { .. } => "Add a new CTA-861 Detailed Timing Descriptor",
             EditorMode::Edit { .. } => "Edit Detailed Timing Descriptor",
             EditorMode::EditCta { .. } => "Edit CTA-861 Detailed Timing Descriptor",
         };
+        let selected_connector = self
+            .state
+            .selected_monitor()
+            .map(|monitor| monitor.connector.clone())
+            .unwrap_or_else(|| "DP-1".to_string());
+        let provenance_sources = timing_result
+            .as_ref()
+            .ok()
+            .and_then(ModeKey::from_timing)
+            .map(|key| self.state.mode_provenance(key).sources)
+            .unwrap_or_default();
 
         let width_input = bindings.input_for(EditorField::Width).clone();
         let height_input = bindings.input_for(EditorField::Height).clone();
@@ -345,7 +382,83 @@ impl DrmcruShell {
             Ok(timing) => {
                 let diagram = render_timing_diagram(timing, theme);
                 let bandwidth = render_bandwidth_card(timing, theme);
+                let scanout = render_scanout_card(timing, theme);
                 let warnings = validate_timing(timing);
+                let modeline_str = format_modeline(timing);
+                let hypr_rule = format!(
+                    "monitor={selected_connector},{},auto,1",
+                    timing.hyprland_mode()
+                );
+                let dtd_hex = format_dtd_hex(timing)
+                    .unwrap_or_else(|| "Exceeds 18-byte EDID 1.4 DTD encoding limits".to_string());
+                let provenance_summary = if provenance_sources.is_empty() {
+                    location_label.clone()
+                } else {
+                    format!("{location_label} · {}", provenance_sources.join(", "))
+                };
+                let modeline_copy = modeline_str.clone();
+                let hypr_copy = hypr_rule.clone();
+                let details_card = v_flex()
+                    .w_full()
+                    .p(px(12.0))
+                    .gap(px(6.0))
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(border)
+                    .bg(group_box)
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(muted)
+                                    .child("MODE DETAILS & EXPORT"),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap(px(4.0))
+                                    .child(
+                                        Button::new("ed-copy-modeline")
+                                            .ghost()
+                                            .xsmall()
+                                            .label("Copy Modeline")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    modeline_copy.clone(),
+                                                ));
+                                                this.state.status =
+                                                    "Copied X11 Modeline to clipboard.".to_string();
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("ed-copy-hypr")
+                                            .ghost()
+                                            .xsmall()
+                                            .label("Copy Hyprland Rule")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    hypr_copy.clone(),
+                                                ));
+                                                this.state.status =
+                                                    "Copied Hyprland monitor rule to clipboard."
+                                                        .to_string();
+                                                cx.notify();
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .child(div().text_xs().text_color(muted).child(provenance_summary))
+                    .child(
+                        div()
+                            .font_family(mono.clone())
+                            .text_xs()
+                            .text_color(fg)
+                            .child(format!("DTD: {dtd_hex}")),
+                    );
                 let validation_card = v_flex()
                     .w_full()
                     .p(px(12.0))
@@ -404,7 +517,9 @@ impl DrmcruShell {
                     .gap(px(10.0))
                     .child(diagram)
                     .child(bandwidth)
+                    .child(scanout)
                     .child(validation_card)
+                    .child(details_card)
             }
             Err(reason) => v_flex()
                 .flex_1()
@@ -524,6 +639,62 @@ impl DrmcruShell {
                             .gap(px(8.0))
                             .child(labeled_input("Pixel Clock (kHz)", &pclk_input, muted))
                             .child(labeled_input("H Rate (kHz)", &hrate_input, muted)),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap(px(4.0))
+                            .items_center()
+                            .child(div().text_xs().text_color(muted).child("Quick Hz:"))
+                            .children(
+                                [(-5.0, "-5"), (-1.0, "-1"), (1.0, "+1"), (5.0, "+5")]
+                                    .into_iter()
+                                    .map(|(delta, label)| {
+                                        let target = (current_refresh + delta).max(1.0);
+                                        Button::new(ElementId::Name(
+                                            format!("hz-nudge-{label}").into(),
+                                        ))
+                                        .ghost()
+                                        .xsmall()
+                                        .label(label)
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                if let Some(ed) =
+                                                    this.state.detailed_editor.as_mut()
+                                                {
+                                                    ed.set_refresh_hz(target);
+                                                }
+                                                if let (Some(ed), Some(bindings)) = (
+                                                    this.state.detailed_editor.as_ref(),
+                                                    this.editors.detailed.as_ref(),
+                                                ) {
+                                                    bindings.sync_from_state(ed, None, window, cx);
+                                                }
+                                                cx.notify();
+                                            }),
+                                        )
+                                    }),
+                            )
+                            .when_some(max_edid_hz, |this, max_hz| {
+                                this.child(
+                                    Button::new("hz-max-655")
+                                        .ghost()
+                                        .xsmall()
+                                        .label(format!("Max 655 MHz ({max_hz:.0} Hz)"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if let Some(ed) = this.state.detailed_editor.as_mut() {
+                                                ed.set_refresh_hz(max_hz);
+                                            }
+                                            if let (Some(ed), Some(bindings)) = (
+                                                this.state.detailed_editor.as_ref(),
+                                                this.editors.detailed.as_ref(),
+                                            ) {
+                                                bindings.sync_from_state(ed, None, window, cx);
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
                     ),
             )
             .child(
@@ -534,6 +705,40 @@ impl DrmcruShell {
                     .border_1()
                     .border_color(border)
                     .bg(group_box)
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(muted)
+                                    .child("MANUAL LOCK"),
+                            )
+                            .child(h_flex().gap(px(4.0)).children(
+                                ManualTimingLock::ALL.into_iter().map(|lock| {
+                                    let is_active = active_lock == lock;
+                                    let btn = Button::new(ElementId::Name(
+                                        format!("manual-lock-{}", lock.label()).into(),
+                                    ))
+                                    .xsmall()
+                                    .label(lock.label())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(ed) = this.state.detailed_editor.as_mut() {
+                                            ed.set_manual_lock(lock);
+                                        }
+                                        cx.notify();
+                                    }));
+                                    if is_active {
+                                        btn.primary()
+                                    } else {
+                                        btn.ghost()
+                                    }
+                                }),
+                            )),
+                    )
                     .child(
                         h_flex()
                             .gap(px(8.0))
@@ -683,9 +888,9 @@ impl DrmcruShell {
                 .p(px(20.0))
                 .child(
                     v_flex()
-                        .w(px(1080.0))
+                        .w(px(1100.0))
                         .max_w_full()
-                        .max_h(px(720.0))
+                        .max_h(px(760.0))
                         .rounded(radius_lg)
                         .bg(popover)
                         .border_1()
@@ -711,19 +916,102 @@ impl DrmcruShell {
                                         .child(div().text_xs().text_color(muted).child(subtitle)),
                                 )
                                 .child(
-                                    div()
-                                        .font_family(mono)
-                                        .text_xs()
-                                        .px(px(8.0))
-                                        .py(px(4.0))
-                                        .rounded(radius)
-                                        .bg(group_box)
-                                        .border_1()
-                                        .border_color(border)
-                                        .text_color(fg)
-                                        .child(format!("Preset: {}", active_preset.label())),
+                                    h_flex()
+                                        .gap(px(6.0))
+                                        .items_center()
+                                        .child(
+                                            Button::new("ed-copy-params")
+                                                .small()
+                                                .label("Copy")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if let Some(timing) =
+                                                        this.state.copy_detailed_editor_timing()
+                                                    {
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(
+                                                                format_modeline(&timing),
+                                                            ),
+                                                        );
+                                                    }
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("ed-paste-params")
+                                                .small()
+                                                .label("Paste")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    let sys_clip = cx
+                                                        .read_from_clipboard()
+                                                        .and_then(|item| item.text());
+                                                    if this.state.paste_into_detailed_editor(
+                                                        sys_clip.as_deref(),
+                                                    ) && let (Some(ed), Some(bindings)) = (
+                                                        this.state.detailed_editor.as_ref(),
+                                                        this.editors.detailed.as_ref(),
+                                                    ) {
+                                                        bindings
+                                                            .sync_from_state(ed, None, window, cx);
+                                                    }
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("ed-revert-params")
+                                                .ghost()
+                                                .small()
+                                                .label("Revert")
+                                                .disabled(!can_revert)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    if let Some(ed) =
+                                                        this.state.detailed_editor.as_mut()
+                                                    {
+                                                        ed.revert();
+                                                    }
+                                                    if let (Some(ed), Some(bindings)) = (
+                                                        this.state.detailed_editor.as_ref(),
+                                                        this.editors.detailed.as_ref(),
+                                                    ) {
+                                                        bindings
+                                                            .sync_from_state(ed, None, window, cx);
+                                                    }
+                                                    this.state.status =
+                                                        "Reverted editor fields to initial timing."
+                                                            .to_string();
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_family(mono)
+                                                .text_xs()
+                                                .px(px(8.0))
+                                                .py(px(4.0))
+                                                .rounded(radius)
+                                                .bg(group_box)
+                                                .border_1()
+                                                .border_color(border)
+                                                .text_color(fg)
+                                                .child(format!(
+                                                    "Preset: {}",
+                                                    active_preset.label()
+                                                )),
+                                        ),
                                 ),
                         )
+                        .when_some(source_note, |this, note| {
+                            this.child(
+                                div()
+                                    .px(px(18.0))
+                                    .py(px(7.0))
+                                    .border_b_1()
+                                    .border_color(border)
+                                    .bg(theme.info.opacity(0.14))
+                                    .text_xs()
+                                    .text_color(theme.info)
+                                    .child(note),
+                            )
+                        })
                         .child(
                             h_flex()
                                 .px(px(18.0))
@@ -782,6 +1070,17 @@ impl DrmcruShell {
                                                     cx.notify();
                                                 })),
                                         )
+                                        .when(is_edit_mode, |this| {
+                                            this.child(
+                                                Button::new("detailed-save-as-new")
+                                                    .small()
+                                                    .label("Save as New")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.state.save_detailed_editor_as_new();
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                        })
                                         .child(
                                             Button::new("detailed-save")
                                                 .primary()

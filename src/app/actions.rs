@@ -13,6 +13,10 @@ use crate::hyprland::{self, ModeRequest};
 use crate::hyprland_config::{self, MonitorRuleInspection};
 use crate::install::{self, InstallPlan, InstallPreview, UninstallPlan, UninstallPreview};
 use crate::models::{CtaVideoDescriptor, StandardTiming, StandardTimingAspect, TimingDescriptor};
+#[cfg(any(feature = "gui", test))]
+use crate::timings::parse_modeline;
+#[cfg(feature = "gui")]
+use crate::timings::{CvtRequest, cvt_reduced_blanking};
 use crate::validation::{TimingWarningSeverity, internal_panel_scaling_warning, validate_timing};
 use crate::workspace::{EdidWorkspace, MoveDirection, format_location};
 use std::fs;
@@ -780,6 +784,248 @@ impl AppState {
                 self.status = format!("Cannot reset workspace: {error}");
             }
         }
+    }
+
+    pub(crate) fn undo_workspace(&mut self) {
+        let Some(workspace) = self.selected_workspace_mut() else {
+            self.status = "Nothing to undo.".to_string();
+            return;
+        };
+        match workspace.undo() {
+            Ok(true) => {
+                self.clamp_selections();
+                self.draft_timing = self.default_timing_for_selected_monitor();
+                self.status = "Undid last workspace edit.".to_string();
+            }
+            Ok(false) => {
+                self.status = "Nothing to undo.".to_string();
+            }
+            Err(error) => {
+                self.status = format!("Undo failed: {error}");
+            }
+        }
+    }
+
+    pub(crate) fn redo_workspace(&mut self) {
+        let Some(workspace) = self.selected_workspace_mut() else {
+            self.status = "Nothing to redo.".to_string();
+            return;
+        };
+        match workspace.redo() {
+            Ok(true) => {
+                self.clamp_selections();
+                self.draft_timing = self.default_timing_for_selected_monitor();
+                self.status = "Redid workspace edit.".to_string();
+            }
+            Ok(false) => {
+                self.status = "Nothing to redo.".to_string();
+            }
+            Err(error) => {
+                self.status = format!("Redo failed: {error}");
+            }
+        }
+    }
+
+    fn clamp_selections(&mut self) {
+        let dtd_len = self.working_dtds().len();
+        if self.selected_detailed.is_some_and(|idx| idx >= dtd_len) {
+            self.selected_detailed = dtd_len.checked_sub(1);
+        }
+        let std_len = self.working_standard_timings().len();
+        if self.selected_standard.is_some_and(|idx| idx >= std_len) {
+            self.selected_standard = std_len.checked_sub(1);
+        }
+        let ext_len = self.working_extension_rows().len();
+        if self.selected_extension.is_some_and(|idx| idx >= ext_len) {
+            self.selected_extension = ext_len.checked_sub(1);
+        }
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn open_editor_for_extension_row(&mut self, index: usize) {
+        self.selected_extension = Some(index);
+        self.focus = FocusArea::Extension;
+        let Some(row) = self.working_extension_rows().get(index).cloned() else {
+            return;
+        };
+        match row {
+            ExtensionRow::Dtd(slot) if slot.timing.is_some() => {
+                self.edit_selected_extension_dtd();
+            }
+            ExtensionRow::Dtd(slot) => {
+                self.open_detailed_editor(EditorMode::AddCta {
+                    extension_index: slot.extension_index,
+                });
+                self.status = format!(
+                    "Adding detailed timing to CTA-861 extension {} slot {}.",
+                    slot.extension_index, slot.slot
+                );
+            }
+            ExtensionRow::DisplayIdDtd(row) => {
+                self.open_detailed_editor_with_timing(row.timing, EditorMode::Add);
+                if let Some(editor) = self.detailed_editor.as_mut() {
+                    editor.set_source_note(format!(
+                        "Cloned from DisplayID ext {} DTD {} (read-only) — saving adds a new editable DTD",
+                        row.extension_index, row.descriptor_index
+                    ));
+                }
+                self.status = "Opened DisplayID timing as a new editable DTD.".to_string();
+            }
+            ExtensionRow::Video {
+                extension_index,
+                descriptor: CtaVideoDescriptor::Known(mode),
+            } => {
+                let timing = cvt_reduced_blanking(CvtRequest {
+                    width: mode.width,
+                    height: mode.height,
+                    refresh_hz: mode.refresh_hz(),
+                    interlaced: mode.interlaced,
+                })
+                .unwrap_or_else(|_| self.default_timing_for_selected_monitor());
+                self.open_detailed_editor_with_timing(timing, EditorMode::Add);
+                if let Some(editor) = self.detailed_editor.as_mut() {
+                    editor.set_source_note(format!(
+                        "Cloned from CTA-861 ext {extension_index} VIC {} (read-only) — saving adds a new editable DTD",
+                        mode.vic
+                    ));
+                }
+                self.status = format!("Opened CTA VIC {} as a new editable DTD.", mode.vic);
+            }
+            ExtensionRow::Video { descriptor, .. } => {
+                self.status = format!(
+                    "{} has no decoded timing geometry to clone.",
+                    descriptor.label()
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn open_editor_for_established_row(&mut self, index: usize) {
+        self.selected_established = Some(index);
+        self.focus = FocusArea::Established;
+        let Some(est) = self
+            .selected_edid()
+            .and_then(|edid| edid.established_timings.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        let timing = cvt_reduced_blanking(CvtRequest {
+            width: est.width,
+            height: est.height,
+            refresh_hz: f64::from(est.refresh_hz),
+            interlaced: est.interlaced,
+        })
+        .unwrap_or_else(|_| self.default_timing_for_selected_monitor());
+        self.open_detailed_editor_with_timing(timing, EditorMode::Add);
+        if let Some(editor) = self.detailed_editor.as_mut() {
+            editor.set_source_note(format!(
+                "Cloned from Established Timing {}×{} @ {} Hz (read-only) — saving adds a new editable DTD",
+                est.width, est.height, est.refresh_hz
+            ));
+        }
+        self.status = format!(
+            "Opened established timing {}×{}@{} as a new editable DTD.",
+            est.width, est.height, est.refresh_hz
+        );
+    }
+
+    #[cfg(any(feature = "gui", test))]
+    pub(crate) fn save_detailed_editor_as_new(&mut self) {
+        let Some(editor) = &self.detailed_editor else {
+            return;
+        };
+        let mode = editor.mode;
+        let timing = match editor.timing() {
+            Ok(timing) => timing,
+            Err(reason) => {
+                self.status = format!("Cannot save duplicate timing: {reason}.");
+                return;
+            }
+        };
+        let Some(workspace) = self.selected_workspace_mut() else {
+            self.status = "Cannot save: selected monitor has no readable EDID.".to_string();
+            return;
+        };
+        let result = match mode {
+            EditorMode::EditCta {
+                location:
+                    DtdLocation::Cta {
+                        extension_index, ..
+                    },
+                ..
+            }
+            | EditorMode::AddCta { extension_index } => {
+                workspace.add_cta_dtd(extension_index, timing.clone())
+            }
+            _ => workspace.add_dtd(timing.clone()),
+        };
+        match result {
+            Ok(location) => {
+                let warning_count = validate_timing(&timing).len();
+                self.draft_timing = timing;
+                self.detailed_editor = None;
+                self.selected_detailed = self
+                    .working_dtds()
+                    .iter()
+                    .position(|row| row.location == location);
+                self.status = format!(
+                    "Saved copy {} at {}. Export writes the workspace EDID.{}",
+                    self.draft_timing.hyprland_mode(),
+                    format_location(location),
+                    if warning_count > 0 {
+                        format!(" {warning_count} timing warning(s).")
+                    } else {
+                        String::new()
+                    }
+                );
+            }
+            Err(error) => {
+                self.status = format!("Cannot save duplicate timing: {error}");
+            }
+        }
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn copy_detailed_editor_timing(&mut self) -> Option<TimingDescriptor> {
+        let editor = self.detailed_editor.as_ref()?;
+        match editor.timing() {
+            Ok(timing) => {
+                self.detailed_clipboard = Some(timing.clone());
+                self.status = format!(
+                    "Copied {} parameters and X11 Modeline to clipboard.",
+                    timing.hyprland_mode()
+                );
+                Some(timing)
+            }
+            Err(reason) => {
+                self.status = format!("Cannot copy parameters: {reason}.");
+                None
+            }
+        }
+    }
+
+    #[cfg(any(feature = "gui", test))]
+    pub(crate) fn paste_into_detailed_editor(&mut self, system_clipboard: Option<&str>) -> bool {
+        let parsed = system_clipboard.and_then(|text| parse_modeline(text).ok());
+        let (timing, source_label) = match (parsed, self.detailed_clipboard.clone()) {
+            (Some(timing), _) => (timing, "system clipboard Modeline"),
+            (None, Some(timing)) => (timing, "drmcru clipboard"),
+            (None, None) => {
+                self.status =
+                    "Nothing to paste: copy a timing first or copy an X11 Modeline to the clipboard."
+                        .to_string();
+                return false;
+            }
+        };
+        let Some(editor) = self.detailed_editor.as_mut() else {
+            return false;
+        };
+        let label = timing.hyprland_mode();
+        editor.load_timing(&timing);
+        self.status = format!("Pasted {label} from {source_label}.");
+        true
     }
 
     pub(crate) fn apply_detailed_editor(&mut self) {

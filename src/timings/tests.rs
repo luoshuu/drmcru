@@ -769,3 +769,38 @@ fn extreme_requests_fail_or_validate_without_overflow() {
         }
     }
 }
+
+#[test]
+fn modeline_round_trips_and_parses_cvt_and_xrandr_formats() {
+    let original = current_1080p();
+    let formatted = format_modeline(&original);
+    assert!(formatted.starts_with("Modeline \"1920x1080_"));
+    let parsed = parse_modeline(&formatted).expect("round-trip modeline");
+    assert_eq!(parsed, original);
+
+    let cvt_output = "# 1920x1080 239.96 Hz (CVT) hsync: 291.55 kHz; pclk: 606.42 MHz\n\
+        Modeline \"1920x1080_240.00\"  606.42  1920 1968 2000 2080  1080 1083 1088 1215 +hsync -vsync";
+    let parsed_cvt = parse_modeline(cvt_output).expect("cvt output");
+    assert_eq!(parsed_cvt.h_active, 1920);
+    assert_eq!(parsed_cvt.v_active, 1080);
+    assert_eq!(parsed_cvt.h_front_porch, 48);
+    assert_eq!(parsed_cvt.h_sync_width, 32);
+    assert_eq!(parsed_cvt.h_back_porch, 80);
+    assert_eq!(parsed_cvt.v_front_porch, 3);
+    assert_eq!(parsed_cvt.v_sync_width, 5);
+    assert_eq!(parsed_cvt.v_back_porch, 127);
+    assert_eq!(parsed_cvt.pixel_clock_khz, 606_420);
+    assert!(parsed_cvt.h_sync_positive);
+    assert!(!parsed_cvt.v_sync_positive);
+    assert!(!parsed_cvt.interlaced);
+
+    let xrandr = "xrandr --newmode \"1280x960_144\" 234.00 1280 1328 1360 1440 960 963 967 1128 -hsync +vsync";
+    let parsed_xrandr = parse_modeline(xrandr).expect("xrandr newmode");
+    assert_eq!(parsed_xrandr.h_active, 1280);
+    assert_eq!(parsed_xrandr.v_active, 960);
+    assert!(!parsed_xrandr.h_sync_positive);
+    assert!(parsed_xrandr.v_sync_positive);
+
+    let hex = format_dtd_hex(&original).expect("18-byte DTD hex");
+    assert_eq!(hex.split_whitespace().count(), 18);
+}

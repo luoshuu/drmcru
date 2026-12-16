@@ -8,6 +8,7 @@ use crate::cli::ThemePreference;
 use crate::discovery;
 use crate::export::custom_edid_file_name;
 use crate::models::{ConnectorStatus, CtaVideoDescriptor, Monitor};
+use crate::timings::{format_modeline, parse_modeline};
 use crate::workspace::format_location;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
@@ -261,6 +262,7 @@ impl DrmcruShell {
     ) {
         let key = event.keystroke.key.as_str();
         let ctrl = event.keystroke.modifiers.control;
+        let shift = event.keystroke.modifiers.shift;
 
         if ctrl && matches!(key, "q" | "Q") {
             if self.request_close(cx) {
@@ -297,6 +299,35 @@ impl DrmcruShell {
             return;
         }
 
+        if ctrl {
+            match key {
+                "z" | "Z" if shift => {
+                    self.state.redo_workspace();
+                    cx.notify();
+                    return;
+                }
+                "z" | "Z" => {
+                    self.state.undo_workspace();
+                    cx.notify();
+                    return;
+                }
+                "y" | "Y" => {
+                    self.state.redo_workspace();
+                    cx.notify();
+                    return;
+                }
+                "c" | "C" => {
+                    self.copy_selected_row_with_system_clipboard(cx);
+                    return;
+                }
+                "v" | "V" => {
+                    self.paste_row_from_clipboard(cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
+
         match key {
             "1" => self.set_tab(ModeTab::Detailed, cx),
             "2" => self.set_tab(ModeTab::Standard, cx),
@@ -312,14 +343,21 @@ impl DrmcruShell {
                 self.state.move_selection(-1);
                 cx.notify();
             }
-            "i" => {
-                self.state.focus = self.active_tab.focus_area();
-                self.state.open_selected_details();
-                cx.notify();
-            }
             "enter" => {
                 self.state.focus = self.active_tab.focus_area();
-                self.state.activate_focused();
+                match self.active_tab {
+                    ModeTab::Established => {
+                        if let Some(index) = self.state.selected_established {
+                            self.state.open_editor_for_established_row(index);
+                        }
+                    }
+                    ModeTab::Extension => {
+                        if let Some(index) = self.state.selected_extension {
+                            self.state.open_editor_for_extension_row(index);
+                        }
+                    }
+                    _ => self.state.activate_focused(),
+                }
                 cx.notify();
             }
             "?" | "f1" => {
@@ -329,6 +367,35 @@ impl DrmcruShell {
             "f5" => self.refresh_monitors(cx),
             _ => {}
         }
+    }
+
+    fn copy_selected_row_with_system_clipboard(&mut self, cx: &mut Context<Self>) {
+        match self.active_tab {
+            ModeTab::Detailed => {
+                self.state
+                    .activate_section_action(ResolutionSection::Detailed, SectionAction::Copy);
+            }
+            ModeTab::Extension => {
+                self.state
+                    .activate_section_action(ResolutionSection::Extension, SectionAction::Copy);
+            }
+            _ => return,
+        }
+        if let Some(timing) = self.state.detailed_clipboard.as_ref() {
+            cx.write_to_clipboard(ClipboardItem::new_string(format_modeline(timing)));
+        }
+        cx.notify();
+    }
+
+    fn paste_row_from_clipboard(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+            && let Ok(timing) = parse_modeline(&text)
+        {
+            self.state.detailed_clipboard = Some(timing);
+        }
+        self.state.focus = self.active_tab.focus_area();
+        self.state.paste_detailed_as_new();
+        cx.notify();
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -842,6 +909,14 @@ impl DrmcruShell {
             .state
             .selected_workspace()
             .is_some_and(|workspace| workspace.has_changes());
+        let can_undo = self
+            .state
+            .selected_workspace()
+            .is_some_and(|workspace| workspace.can_undo());
+        let can_redo = self
+            .state
+            .selected_workspace()
+            .is_some_and(|workspace| workspace.can_redo());
 
         let mut bar = h_flex()
             .w_full()
@@ -894,21 +969,16 @@ impl DrmcruShell {
                             .label("Copy")
                             .disabled(!selected)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.activate_section_action(
-                                    ResolutionSection::Detailed,
-                                    SectionAction::Copy,
-                                );
-                                cx.notify();
+                                this.copy_selected_row_with_system_clipboard(cx);
                             })),
                     )
                     .child(
                         Button::new("dtd-paste")
                             .small()
                             .label("Paste")
-                            .disabled(!has_workspace || !has_clipboard)
+                            .disabled(!has_workspace)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.paste_detailed_as_new();
-                                cx.notify();
+                                this.paste_row_from_clipboard(cx);
                             })),
                     )
                     .child(
@@ -1068,21 +1138,16 @@ impl DrmcruShell {
                             .label("Copy")
                             .disabled(!selected)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.activate_section_action(
-                                    ResolutionSection::Extension,
-                                    SectionAction::Copy,
-                                );
-                                cx.notify();
+                                this.copy_selected_row_with_system_clipboard(cx);
                             })),
                     )
                     .child(
                         Button::new("ext-paste")
                             .small()
                             .label("Paste")
-                            .disabled(!has_workspace || !has_clipboard)
+                            .disabled(!has_workspace)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.paste_detailed_as_new();
-                                cx.notify();
+                                this.paste_row_from_clipboard(cx);
                             })),
                     )
                     .child(
@@ -1115,41 +1180,68 @@ impl DrmcruShell {
                             })),
                     )
             }
-            ModeTab::Established => h_flex().gap(px(6.0)).items_center().child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("Read-only EDID established timings"),
-            ),
+            ModeTab::Established => {
+                let selected = self.state.selected_established;
+                h_flex()
+                    .gap(px(8.0))
+                    .items_center()
+                    .child(
+                        Button::new("est-clone")
+                            .primary()
+                            .small()
+                            .label("Customize as DTD")
+                            .disabled(!has_workspace || selected.is_none())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(index) = this.state.selected_established {
+                                    this.state.open_editor_for_established_row(index);
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(
+                        "Double-click any mode to edit or clone as a custom Detailed Timing",
+                    ))
+            }
         };
+
+        let _ = has_clipboard;
 
         let right = h_flex()
             .gap(px(6.0))
             .items_center()
             .child(
-                Button::new("inspect-selected")
+                Button::new("workspace-undo")
                     .ghost()
                     .small()
-                    .label("Inspect")
+                    .label("Undo")
+                    .disabled(!can_undo)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.focus = this.active_tab.focus_area();
-                        this.state.open_selected_details();
+                        this.state.undo_workspace();
                         cx.notify();
                     })),
             )
-            .when(self.active_tab != ModeTab::Established, |this| {
-                this.child(
-                    Button::new("reset-workspace")
-                        .ghost()
-                        .small()
-                        .label("Reset")
-                        .disabled(!has_changes)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.reset_workspace();
-                            cx.notify();
-                        })),
-                )
-            });
+            .child(
+                Button::new("workspace-redo")
+                    .ghost()
+                    .small()
+                    .label("Redo")
+                    .disabled(!can_redo)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.redo_workspace();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("reset-workspace")
+                    .ghost()
+                    .small()
+                    .label("Reset")
+                    .disabled(!has_changes)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.reset_workspace();
+                        cx.notify();
+                    })),
+            );
 
         bar = bar.child(left).child(right);
         bar
@@ -1219,9 +1311,12 @@ impl DrmcruShell {
                     theme.colors.list
                 })
                 .hover(|style| style.bg(theme.list_hover))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     this.state.selected_detailed = Some(index);
                     this.state.focus = FocusArea::Detailed;
+                    if event.click_count() >= 2 {
+                        this.state.edit_selected_detailed();
+                    }
                     cx.notify();
                 }))
                 .child(
@@ -1348,9 +1443,12 @@ impl DrmcruShell {
                     theme.colors.list
                 })
                 .hover(|style| style.bg(theme.list_hover))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     this.state.selected_standard = Some(index);
                     this.state.focus = FocusArea::Standard;
+                    if event.click_count() >= 2 {
+                        this.state.edit_selected_standard();
+                    }
                     cx.notify();
                 }))
                 .child(
@@ -1593,9 +1691,12 @@ impl DrmcruShell {
                     theme.colors.list
                 })
                 .hover(|style| style.bg(theme.list_hover))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     this.state.selected_extension = Some(index);
                     this.state.focus = FocusArea::Extension;
+                    if event.click_count() >= 2 {
+                        this.state.open_editor_for_extension_row(index);
+                    }
                     cx.notify();
                 }))
                 .child(
@@ -1709,9 +1810,12 @@ impl DrmcruShell {
                     theme.colors.list
                 })
                 .hover(|style| style.bg(theme.list_hover))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     this.state.selected_established = Some(index);
                     this.state.focus = FocusArea::Established;
+                    if event.click_count() >= 2 {
+                        this.state.open_editor_for_established_row(index);
+                    }
                     cx.notify();
                 }))
                 .child(
@@ -1879,7 +1983,7 @@ impl DrmcruShell {
                             .font_family(theme.mono_font_family.clone())
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("1-4 Tabs · j/k Move · i Inspect · ? Help"),
+                            .child("Double-click Edit · Ctrl+Z/Y Undo/Redo · Ctrl+C/V Modeline · ? Help"),
                     ),
             )
     }

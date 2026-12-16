@@ -221,9 +221,38 @@ impl Default for ImportDialog {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+pub(crate) enum ManualTimingLock {
+    /// Editing blanking/totals keeps pixel clock fixed and recalculates refresh rate.
+    PixelClock,
+    /// Editing blanking/totals keeps refresh rate fixed and recalculates pixel clock.
+    RefreshRate,
+    /// Editing front porch or sync adjusts back porch so totals, clock, and refresh stay fixed.
+    Totals,
+}
+
+#[cfg(feature = "gui")]
+impl ManualTimingLock {
+    pub(crate) const ALL: [Self; 3] = [Self::PixelClock, Self::RefreshRate, Self::Totals];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::PixelClock => "Lock Clock",
+            Self::RefreshRate => "Lock Refresh",
+            Self::Totals => "Lock Totals",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct DetailedResolutionEditor {
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    initial_timing: TimingDescriptor,
     base_timing: TimingDescriptor,
+    #[cfg(feature = "gui")]
+    source_note: Option<String>,
+    manual_lock: ManualTimingLock,
     h_active: TextInput,
     v_active: TextInput,
     h_front: TextInput,
@@ -271,7 +300,11 @@ impl DetailedResolutionEditor {
             h_sync_positive: timing.h_sync_positive,
             v_sync_positive: timing.v_sync_positive,
             interlaced: timing.interlaced,
+            initial_timing: timing.clone(),
             base_timing: timing,
+            #[cfg(feature = "gui")]
+            source_note: None,
+            manual_lock: ManualTimingLock::PixelClock,
             preset: TimingPreset::Manual,
             active_field: EditorField::Width,
             mode,
@@ -678,6 +711,67 @@ impl DetailedResolutionEditor {
     }
 
     #[cfg(feature = "gui")]
+    pub(crate) fn manual_lock(&self) -> ManualTimingLock {
+        self.manual_lock
+    }
+
+    #[cfg(any(feature = "gui", test))]
+    pub(crate) fn set_manual_lock(&mut self, lock: ManualTimingLock) {
+        self.manual_lock = lock;
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn source_note(&self) -> Option<&str> {
+        self.source_note.as_deref()
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn set_source_note(&mut self, note: impl Into<String>) {
+        self.source_note = Some(note.into());
+    }
+
+    #[cfg(any(feature = "gui", test))]
+    pub(crate) fn can_revert(&self) -> bool {
+        self.timing().ok().as_ref() != Some(&self.initial_timing)
+    }
+
+    #[cfg(any(feature = "gui", test))]
+    pub(crate) fn revert(&mut self) {
+        let initial = self.initial_timing.clone();
+        self.load_timing(&initial);
+    }
+
+    #[cfg(any(feature = "gui", test))]
+    pub(crate) fn load_timing(&mut self, timing: &TimingDescriptor) {
+        self.preset = TimingPreset::Manual;
+        self.set_timing_fields(timing, None);
+        self.refresh_hint
+            .set(format_refresh_hint(timing.refresh_hz().unwrap_or(60.0)));
+        self.base_timing = timing.clone();
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn set_refresh_hz(&mut self, refresh_hz: f64) {
+        if !refresh_hz.is_finite() || refresh_hz <= 0.0 {
+            return;
+        }
+        self.refresh_hint.set(format_refresh_hint(refresh_hz));
+        self.after_text_edit(EditorField::Refresh);
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn max_refresh_for_clock_khz(&self, max_clock_khz: u32) -> Option<f64> {
+        let (h_total, v_total) = self.totals_from_fields()?;
+        let denom = f64::from(h_total) * f64::from(v_total);
+        if denom <= 0.0 {
+            return None;
+        }
+        let multiplier = if self.interlaced { 2000.0 } else { 1000.0 };
+        let hz = (f64::from(max_clock_khz) * multiplier / denom).floor();
+        (hz >= 1.0).then_some(hz)
+    }
+
+    #[cfg(feature = "gui")]
     pub(crate) fn set_field_text(&mut self, field: EditorField, value: String) {
         if !field.is_text_field() {
             return;
@@ -719,25 +813,25 @@ impl DetailedResolutionEditor {
             EditorField::HBlanking => {
                 if self.set_h_back_from_blanking() {
                     self.sync_horizontal_totals(Some(field));
-                    self.update_rate_fields_from_pixel_clock(field);
+                    self.recalculate_rates_for_manual_lock(field);
                 }
             }
             EditorField::HTotal => {
                 if self.set_h_back_from_total() {
                     self.sync_horizontal_totals(Some(field));
-                    self.update_rate_fields_from_pixel_clock(field);
+                    self.recalculate_rates_for_manual_lock(field);
                 }
             }
             EditorField::VBlanking => {
                 if self.set_v_back_from_blanking() {
                     self.sync_vertical_totals(Some(field));
-                    self.update_rate_fields_from_pixel_clock(field);
+                    self.recalculate_rates_for_manual_lock(field);
                 }
             }
             EditorField::VTotal => {
                 if self.set_v_back_from_total() {
                     self.sync_vertical_totals(Some(field));
-                    self.update_rate_fields_from_pixel_clock(field);
+                    self.recalculate_rates_for_manual_lock(field);
                 }
             }
             EditorField::Width | EditorField::Height => {
@@ -745,19 +839,42 @@ impl DetailedResolutionEditor {
                 // Keep the refresh rate, recalculate pixel clock (like Windows CRU)
                 self.set_pixel_clock_from_refresh();
             }
-            EditorField::HFront
-            | EditorField::HSync
-            | EditorField::HBack
-            | EditorField::VFront
-            | EditorField::VSync
-            | EditorField::VBack
-            | EditorField::PixelClock => {
+            EditorField::HFront | EditorField::HSync => {
+                if self.manual_lock == ManualTimingLock::Totals && self.set_h_back_from_total() {
+                    self.sync_horizontal_totals(Some(EditorField::HTotal));
+                } else {
+                    self.sync_aggregate_fields();
+                    self.recalculate_rates_for_manual_lock(field);
+                }
+            }
+            EditorField::VFront | EditorField::VSync => {
+                if self.manual_lock == ManualTimingLock::Totals && self.set_v_back_from_total() {
+                    self.sync_vertical_totals(Some(EditorField::VTotal));
+                } else {
+                    self.sync_aggregate_fields();
+                    self.recalculate_rates_for_manual_lock(field);
+                }
+            }
+            EditorField::HBack | EditorField::VBack => {
+                self.sync_aggregate_fields();
+                self.recalculate_rates_for_manual_lock(field);
+            }
+            EditorField::PixelClock => {
                 self.sync_aggregate_fields();
                 self.update_rate_fields_from_pixel_clock(field);
             }
             _ => {}
         }
         self.refresh_base_timing();
+    }
+
+    fn recalculate_rates_for_manual_lock(&mut self, field: EditorField) {
+        match self.manual_lock {
+            ManualTimingLock::RefreshRate => self.set_pixel_clock_from_refresh(),
+            ManualTimingLock::PixelClock | ManualTimingLock::Totals => {
+                self.update_rate_fields_from_pixel_clock(field);
+            }
+        }
     }
 
     fn refresh_base_timing(&mut self) {

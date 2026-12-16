@@ -38,7 +38,18 @@ impl App {
 
     pub(super) fn handle_main_key(&mut self, key: KeyEvent) -> bool {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            return matches!(key.code, KeyCode::Char('c' | 'C' | 'q' | 'Q'));
+            match key.code {
+                KeyCode::Char('c' | 'C' | 'q' | 'Q') => return true,
+                KeyCode::Char('z' | 'Z') => {
+                    self.state.undo_workspace();
+                    return false;
+                }
+                KeyCode::Char('y' | 'Y') => {
+                    self.state.redo_workspace();
+                    return false;
+                }
+                _ => return false,
+            }
         }
         if key.modifiers.contains(KeyModifiers::ALT) {
             return false;

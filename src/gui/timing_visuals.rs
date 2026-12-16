@@ -472,6 +472,124 @@ pub(crate) fn render_bandwidth_card(
         .child(link_pills)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ScanoutSummary {
+    pub(crate) frame_time_ms: f64,
+    pub(crate) active_scanout_ms: f64,
+    pub(crate) vbi_window_ms: f64,
+    pub(crate) vbi_pct: f64,
+}
+
+pub(crate) fn compute_scanout_summary(timing: &TimingDescriptor) -> ScanoutSummary {
+    let refresh_hz = timing.refresh_hz().unwrap_or(0.0);
+    let frame_time_ms = if refresh_hz > 0.0 {
+        1000.0 / refresh_hz
+    } else {
+        0.0
+    };
+    let v_total = f64::from(timing.v_total()).max(1.0);
+    let v_active_frac = (f64::from(timing.v_active) / v_total).clamp(0.0, 1.0);
+    let v_blank_frac = (f64::from(timing.v_blanking) / v_total).clamp(0.0, 1.0);
+    ScanoutSummary {
+        frame_time_ms,
+        active_scanout_ms: frame_time_ms * v_active_frac,
+        vbi_window_ms: frame_time_ms * v_blank_frac,
+        vbi_pct: v_blank_frac * 100.0,
+    }
+}
+
+pub(crate) fn render_scanout_card(
+    timing: &TimingDescriptor,
+    theme: &Theme,
+) -> impl IntoElement + use<> {
+    let summary = compute_scanout_summary(timing);
+    let mono = theme.mono_font_family.clone();
+    let fg = theme.foreground;
+    let muted = theme.muted_foreground;
+    let radius = theme.radius;
+    let border = theme.border;
+    let group_box = theme.group_box;
+    let info = theme.info;
+    let accent = theme.primary;
+    let success = theme.success;
+    let vbi_ratio = (summary.vbi_pct / 100.0).clamp(0.02, 0.98) as f32;
+    let active_ratio = (1.0 - vbi_ratio).max(0.02);
+    let is_qft = summary.vbi_pct >= 20.0;
+
+    v_flex()
+        .w_full()
+        .p(px(12.0))
+        .gap(px(8.0))
+        .rounded(radius)
+        .border_1()
+        .border_color(border)
+        .bg(group_box)
+        .child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(muted)
+                        .child("SCANOUT & VBI LATENCY"),
+                )
+                .child(
+                    div()
+                        .font_family(mono.clone())
+                        .text_xs()
+                        .text_color(if is_qft { success } else { muted })
+                        .child(if is_qft {
+                            format!("QFT High-VBI ({:.1}%)", summary.vbi_pct)
+                        } else {
+                            format!("VBI {:.1}% of frame", summary.vbi_pct)
+                        }),
+                ),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .gap(px(12.0))
+                .child(metric_cell(
+                    "FRAME TIME",
+                    format!("{:.2} ms", summary.frame_time_ms),
+                    &mono,
+                    fg,
+                    muted,
+                ))
+                .child(metric_cell(
+                    "ACTIVE SCANOUT",
+                    format!("{:.2} ms", summary.active_scanout_ms),
+                    &mono,
+                    fg,
+                    muted,
+                ))
+                .child(metric_cell(
+                    "VBI WINDOW",
+                    format!("{:.2} ms", summary.vbi_window_ms),
+                    &mono,
+                    fg,
+                    muted,
+                )),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .h(px(6.0))
+                .gap(px(2.0))
+                .rounded_full()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(active_ratio))
+                        .bg(accent.opacity(0.75)),
+                )
+                .child(div().h_full().w(relative(vbi_ratio)).bg(info.opacity(0.85))),
+        )
+}
+
 fn metric_cell(
     label: &'static str,
     value: String,
@@ -548,5 +666,24 @@ mod tests {
         assert!(layout.h_sync_frac > 0.03);
         assert!(h_back_frac > 0.03);
         assert!(v_back_frac > 0.03);
+    }
+
+    #[test]
+    fn scanout_summary_splits_frame_time_into_active_and_vbi() {
+        let timing = cvt_reduced_blanking(CvtRequest {
+            width: 1920,
+            height: 1080,
+            refresh_hz: 240.0,
+            interlaced: false,
+        })
+        .unwrap();
+        let scanout = super::compute_scanout_summary(&timing);
+        assert!((scanout.frame_time_ms - 4.166).abs() < 0.05);
+        assert!(
+            ((scanout.active_scanout_ms + scanout.vbi_window_ms) - scanout.frame_time_ms).abs()
+                < 0.001
+        );
+        assert!(scanout.active_scanout_ms > scanout.vbi_window_ms);
+        assert!(scanout.vbi_pct > 0.0 && scanout.vbi_pct < 25.0);
     }
 }
