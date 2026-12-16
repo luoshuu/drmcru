@@ -9,7 +9,11 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 impl DrmcruShell {
-    pub(super) fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn render_header(
+        &self,
+        viewport_width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let monitor = self.state.selected_monitor();
         let has_monitor = monitor.is_some();
@@ -28,11 +32,17 @@ impl DrmcruShell {
             .state
             .selected_workspace()
             .is_some_and(|workspace| workspace.has_unsaved_edits());
-        let theme_button_label = format!("Theme: {}", self.theme_label);
+        let theme_button_label = if viewport_width < px(760.0) {
+            self.theme_label.clone()
+        } else {
+            format!("Theme: {}", self.theme_label)
+        };
 
         h_flex()
             .w_full()
             .h(px(54.0))
+            .flex_shrink_0()
+            .overflow_hidden()
             .px(px(16.0))
             .gap(px(12.0))
             .items_center()
@@ -42,11 +52,15 @@ impl DrmcruShell {
             .border_color(theme.title_bar_border)
             .child(
                 h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
                     .gap(px(10.0))
                     .items_center()
-                    .min_w_0()
                     .child(
                         div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .text_base()
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme.foreground)
@@ -55,9 +69,17 @@ impl DrmcruShell {
                     .when(self.demo_mode, |this| {
                         this.child(pill_badge("DEMO", theme.warning, theme.warning_foreground))
                     })
-                    .child(div().h(px(16.0)).w(px(1.0)).bg(theme.border))
                     .child(
                         div()
+                            .flex_shrink_0()
+                            .h(px(16.0))
+                            .w(px(1.0))
+                            .bg(theme.border),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .font_family(theme.mono_font_family.clone())
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -92,6 +114,7 @@ impl DrmcruShell {
             )
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .gap(px(8.0))
                     .items_center()
                     .child(
@@ -139,11 +162,20 @@ impl DrmcruShell {
             )
     }
 
-    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn render_sidebar(
+        &self,
+        viewport_width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let monitor_count = self.state.monitors.len();
         let selected_index = self.state.selected_monitor;
         let blocking = self.has_blocking_overlay();
+        let sidebar_width = if viewport_width < px(860.0) {
+            px(216.0)
+        } else {
+            px(276.0)
+        };
 
         let monitor_cards = self
             .state
@@ -230,17 +262,24 @@ impl DrmcruShell {
                                     .items_center()
                                     .child(
                                         h_flex()
+                                            .min_w_0()
                                             .gap(px(6.0))
                                             .items_center()
-                                            .child(div().size(px(8.0)).rounded_full().bg(
-                                                if connected {
-                                                    theme.success
-                                                } else {
-                                                    theme.muted_foreground
-                                                },
-                                            ))
                                             .child(
                                                 div()
+                                                    .flex_shrink_0()
+                                                    .size(px(8.0))
+                                                    .rounded_full()
+                                                    .bg(if connected {
+                                                        theme.success
+                                                    } else {
+                                                        theme.muted_foreground
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
                                                     .font_family(theme.mono_font_family.clone())
                                                     .text_sm()
                                                     .font_weight(FontWeight::BOLD)
@@ -250,6 +289,7 @@ impl DrmcruShell {
                                     )
                                     .child(
                                         h_flex()
+                                            .flex_shrink_0()
                                             .gap(px(4.0))
                                             .when(modified, |this| {
                                                 this.child(pill_badge(
@@ -269,12 +309,14 @@ impl DrmcruShell {
                             )
                             .child(
                                 div()
+                                    .truncate()
                                     .text_xs()
                                     .text_color(theme.foreground)
                                     .child(display_name),
                             )
                             .child(
                                 div()
+                                    .truncate()
                                     .font_family(theme.mono_font_family.clone())
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
@@ -290,7 +332,7 @@ impl DrmcruShell {
             .and_then(|workspace| workspace.slot_summary().ok());
 
         v_flex()
-            .w(px(276.0))
+            .w(sidebar_width)
             .h_full()
             .flex_shrink_0()
             .bg(theme.sidebar)
@@ -379,7 +421,11 @@ impl DrmcruShell {
             })
     }
 
-    pub(super) fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn render_footer(
+        &self,
+        viewport_width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let install_label = if self.state.selected_override_present() {
             "Update EDID"
@@ -388,15 +434,25 @@ impl DrmcruShell {
         };
         let has_monitor = self.state.selected_monitor().is_some();
         let disabled = !has_monitor || self.has_blocking_overlay();
+        let status_text = self.state.status.replace('\n', " ");
+        let shortcut_hint = if viewport_width >= px(1020.0) {
+            "Double-click Edit · Drag to reorder · Ctrl+Z/Y Undo/Redo · Ctrl+C/V Modeline · ? Help"
+        } else if viewport_width >= px(760.0) {
+            "Drag reorder · Ctrl+Z/Y · Ctrl+C/V · ? Help"
+        } else {
+            "? Help"
+        };
 
         v_flex()
             .w_full()
+            .flex_shrink_0()
             .bg(theme.status_bar)
             .border_t_1()
             .border_color(theme.status_bar_border)
             .child(
                 h_flex()
                     .w_full()
+                    .flex_wrap()
                     .px(px(16.0))
                     .py(px(10.0))
                     .gap(px(8.0))
@@ -404,6 +460,7 @@ impl DrmcruShell {
                     .justify_between()
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .gap(px(6.0))
                             .items_center()
                             .child(
@@ -457,6 +514,7 @@ impl DrmcruShell {
                     )
                     .child(
                         h_flex()
+                            .flex_shrink_0()
                             .gap(px(8.0))
                             .items_center()
                             .child(
@@ -487,8 +545,9 @@ impl DrmcruShell {
             .child(
                 h_flex()
                     .w_full()
+                    .h(px(28.0))
+                    .overflow_hidden()
                     .px(px(16.0))
-                    .py(px(6.0))
                     .gap(px(12.0))
                     .justify_between()
                     .items_center()
@@ -498,18 +557,19 @@ impl DrmcruShell {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .overflow_hidden()
+                            .truncate()
                             .text_xs()
                             .text_color(theme.foreground)
-                            .child(self.state.status.clone()),
+                            .child(status_text),
                     )
                     .child(
                         div()
                             .flex_shrink_0()
+                            .whitespace_nowrap()
                             .font_family(theme.mono_font_family.clone())
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("Double-click Edit · Ctrl+Z/Y Undo/Redo · Ctrl+C/V Modeline · ? Help"),
+                            .child(shortcut_hint),
                     ),
             )
     }

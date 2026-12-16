@@ -10,7 +10,9 @@ use crate::install::{
 };
 use crate::models::{CtaVideoDescriptor, EdidData, Monitor, TimingDescriptor};
 use crate::timings::{CvtRequest, cvt_reduced_blanking};
-use crate::workspace::{EdidWorkspace, MoveDirection, format_location};
+#[cfg(feature = "tui")]
+use crate::workspace::MoveDirection;
+use crate::workspace::{EdidWorkspace, format_location};
 use editors::{
     ApplyConfirmDialog, ApplyResultDialog, DetailedResolutionEditor, DetailsDialog, EditorMode,
     ExportConfirmDialog, ExportDialog, ImportDialog, ModalButton, StandardEditorMode,
@@ -99,7 +101,9 @@ pub(crate) enum SectionAction {
     Reset,
     #[cfg(feature = "tui")]
     Copy,
+    #[cfg(feature = "tui")]
     MoveUp,
+    #[cfg(feature = "tui")]
     MoveDown,
 }
 
@@ -659,9 +663,11 @@ impl AppState {
             (ResolutionSection::Detailed, SectionAction::Copy) => {
                 let _ = self.copy_selected_detailed();
             }
+            #[cfg(feature = "tui")]
             (ResolutionSection::Detailed, SectionAction::MoveUp) => {
                 self.move_selected_detailed(MoveDirection::Up);
             }
+            #[cfg(feature = "tui")]
             (ResolutionSection::Detailed, SectionAction::MoveDown) => {
                 self.move_selected_detailed(MoveDirection::Down);
             }
@@ -687,6 +693,7 @@ impl AppState {
                     "Copy currently targets detailed timings; use detailed rows for full timing clones."
                         .to_string();
             }
+            #[cfg(feature = "tui")]
             (ResolutionSection::Standard, SectionAction::MoveUp | SectionAction::MoveDown) => {
                 self.status =
                     "Standard timing reordering is not needed; slots stay fixed.".to_string();
@@ -711,6 +718,7 @@ impl AppState {
             (ResolutionSection::Extension, SectionAction::Copy) => {
                 let _ = self.copy_selected_extension_dtd();
             }
+            #[cfg(feature = "tui")]
             (ResolutionSection::Extension, SectionAction::MoveUp | SectionAction::MoveDown) => {
                 self.status =
                     "CTA DTD slots are fixed by EDID location; use Detailed rows for global reordering."

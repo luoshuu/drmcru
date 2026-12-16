@@ -18,7 +18,9 @@ use crate::timings::parse_modeline;
 #[cfg(feature = "gui")]
 use crate::timings::{CvtRequest, TimingPreset, cvt_reduced_blanking, timing_for_preset};
 use crate::validation::{TimingWarningSeverity, internal_panel_scaling_warning, validate_timing};
-use crate::workspace::{EdidWorkspace, MoveDirection, format_location};
+#[cfg(feature = "tui")]
+use crate::workspace::MoveDirection;
+use crate::workspace::{EdidWorkspace, format_location};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -770,6 +772,7 @@ impl AppState {
         }
     }
 
+    #[cfg(feature = "tui")]
     pub(crate) fn move_selected_detailed(&mut self, direction: MoveDirection) {
         let Some(index) = self.selected_detailed else {
             self.status = "Select a detailed timing before moving it.".to_string();
@@ -783,6 +786,28 @@ impl AppState {
         match workspace.move_dtd(index, direction) {
             Ok(new_index) => {
                 self.selected_detailed = Some(new_index);
+                self.status = format!("Moved detailed timing to row {}.", new_index + 1);
+            }
+            Err(error) => {
+                self.status = format!("Cannot move detailed timing: {error}");
+            }
+        }
+    }
+
+    #[cfg(any(feature = "gui", test))]
+    pub(crate) fn reorder_detailed(&mut self, from_index: usize, to_index: usize) {
+        if self.applying_in_progress {
+            return;
+        }
+        let Some(workspace) = self.selected_workspace_mut() else {
+            self.status = "Cannot move: selected monitor has no editable workspace.".to_string();
+            return;
+        };
+
+        match workspace.reorder_dtd(from_index, to_index) {
+            Ok(new_index) => {
+                self.selected_detailed = Some(new_index);
+                self.focus = FocusArea::Detailed;
                 self.status = format!("Moved detailed timing to row {}.", new_index + 1);
             }
             Err(error) => {
@@ -2271,6 +2296,7 @@ fn gui_help_lines() -> Vec<String> {
         "1 / 2 / 3 / 4       Switch between Detailed, Standard, Extensions, and Established tabs",
         "j / k or Up / Down  Move selection in the active table",
         "Enter / Double-click Edit selected row (or clone read-only Extension/Established timing)",
+        "Drag Detailed rows  Reorder detailed timings (drag handle ⋮⋮ or row)",
         "Ctrl+C / Ctrl+V     Copy/Paste detailed timing as an X11 Modeline",
         "Ctrl+Z              Undo last workspace edit",
         "Ctrl+Shift+Z / Y    Redo workspace edit",

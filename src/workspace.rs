@@ -350,6 +350,7 @@ impl EdidWorkspace {
         Ok(())
     }
 
+    #[cfg(any(feature = "tui", test))]
     pub fn move_dtd(
         &mut self,
         index: usize,
@@ -367,11 +368,39 @@ impl EdidWorkspace {
             return Ok(index);
         };
 
-        let current = &dtds[index];
-        let target = &dtds[target_index];
-        let raw = swap_detailed_timings(&self.working.raw, current.location, target.location)?;
-        let from = current.location;
-        let to = target.location;
+        self.reorder_dtd(index, target_index)
+    }
+
+    pub fn reorder_dtd(
+        &mut self,
+        from_index: usize,
+        to_index: usize,
+    ) -> Result<usize, WorkspaceError> {
+        let dtds = self.dtds()?;
+        if dtds.is_empty() {
+            return Ok(from_index);
+        }
+        if from_index >= dtds.len() {
+            return Ok(dtds.len() - 1);
+        }
+        let target_index = to_index.min(dtds.len() - 1);
+        if from_index == target_index {
+            return Ok(target_index);
+        }
+
+        let mut raw = self.working.raw.clone();
+        if from_index < target_index {
+            for pos in from_index..target_index {
+                raw = swap_detailed_timings(&raw, dtds[pos].location, dtds[pos + 1].location)?;
+            }
+        } else {
+            for pos in (target_index..from_index).rev() {
+                raw = swap_detailed_timings(&raw, dtds[pos + 1].location, dtds[pos].location)?;
+            }
+        }
+
+        let from = dtds[from_index].location;
+        let to = dtds[target_index].location;
         let _ = self.commit_raw(raw, WorkspaceOperation::ReorderDtd { from, to }, false)?;
         Ok(target_index)
     }
@@ -530,12 +559,14 @@ impl EdidWorkspace {
     }
 }
 
+#[cfg(any(feature = "tui", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MoveDirection {
     Up,
     Down,
 }
 
+#[cfg(any(feature = "tui", test))]
 impl MoveDirection {
     fn target_index(self, index: usize, len: usize) -> Option<usize> {
         match self {
@@ -1120,5 +1151,47 @@ mod tests {
             undos += 1;
         }
         assert_eq!(undos, MAX_UNDO_HISTORY);
+    }
+
+    #[test]
+    fn reorder_dtd_shifts_rows_atomically_across_multiple_slots() {
+        let mut workspace = EdidWorkspace::new(minimal_base_edid(0)).expect("workspace");
+        let mut t1 = sample_timing();
+        t1.h_front_porch = 48;
+        let mut t2 = sample_timing();
+        t2.h_front_porch = 56;
+        let mut t3 = sample_timing();
+        t3.h_front_porch = 64;
+        workspace.add_dtd(t1).unwrap();
+        workspace.add_dtd(t2).unwrap();
+        workspace.add_dtd(t3).unwrap();
+
+        assert_eq!(workspace.reorder_dtd(0, 2).unwrap(), 2);
+        let porches: Vec<u16> = workspace
+            .dtds()
+            .unwrap()
+            .into_iter()
+            .map(|r| r.timing.h_front_porch)
+            .collect();
+        assert_eq!(porches, vec![56, 64, 48]);
+
+        assert_eq!(workspace.reorder_dtd(2, 0).unwrap(), 0);
+        let porches: Vec<u16> = workspace
+            .dtds()
+            .unwrap()
+            .into_iter()
+            .map(|r| r.timing.h_front_porch)
+            .collect();
+        assert_eq!(porches, vec![48, 56, 64]);
+
+        // Single undo reverses the entire multi-slot drag.
+        assert!(workspace.undo().unwrap());
+        let porches: Vec<u16> = workspace
+            .dtds()
+            .unwrap()
+            .into_iter()
+            .map(|r| r.timing.h_front_porch)
+            .collect();
+        assert_eq!(porches, vec![56, 64, 48]);
     }
 }

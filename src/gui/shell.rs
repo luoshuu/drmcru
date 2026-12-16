@@ -499,10 +499,11 @@ impl Render for DrmcruShell {
         self.was_modal_open = modal_now;
 
         self.sync_editor_bindings(window, cx);
-        let header = self.render_header(cx);
-        let sidebar = self.render_sidebar(cx);
+        let viewport_width = window.viewport_size().width;
+        let header = self.render_header(viewport_width, cx);
+        let sidebar = self.render_sidebar(viewport_width, cx);
         let main_pane = self.render_main_pane(cx);
-        let footer = self.render_footer(cx);
+        let footer = self.render_footer(viewport_width, cx);
         let modal = self.render_modal_overlay(cx);
         let theme = cx.theme();
 

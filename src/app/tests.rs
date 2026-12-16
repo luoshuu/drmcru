@@ -719,3 +719,23 @@ fn clear_modals_closes_vrr_and_other_dialogs_and_bumps_generation() {
     app.activate_modal_button(editors::ModalButton::Ok);
     assert!(app.details_dialog.is_none());
 }
+
+#[test]
+fn reorder_detailed_moves_across_slots_and_undoes_atomically() {
+    let mut app = AppState::new(crate::demo::monitors().unwrap());
+    let initial = app.working_dtds();
+    assert!(initial.len() >= 2);
+    let first_clock = initial[0].timing.pixel_clock_khz;
+    let second_clock = initial[1].timing.pixel_clock_khz;
+
+    app.reorder_detailed(0, 1);
+    assert_eq!(app.selected_detailed, Some(1));
+    let after = app.working_dtds();
+    assert_eq!(after[0].timing.pixel_clock_khz, second_clock);
+    assert_eq!(after[1].timing.pixel_clock_khz, first_clock);
+
+    app.undo_workspace();
+    let undone = app.working_dtds();
+    assert_eq!(undone[0].timing.pixel_clock_khz, first_clock);
+    assert_eq!(undone[1].timing.pixel_clock_khz, second_clock);
+}

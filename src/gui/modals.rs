@@ -8,6 +8,8 @@ use gpui_kit::*;
 
 pub(super) fn pill_badge(label: impl Into<SharedString>, bg: Hsla, fg: Hsla) -> impl IntoElement {
     div()
+        .flex_shrink_0()
+        .whitespace_nowrap()
         .px(px(7.0))
         .py(px(2.0))
         .rounded(px(999.0))

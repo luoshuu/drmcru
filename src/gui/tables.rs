@@ -58,6 +58,7 @@ fn toolbar_btn(
 fn table_header(theme: &Theme) -> Div {
     h_flex()
         .w_full()
+        .gap(px(10.0))
         .px(px(12.0))
         .py(px(7.0))
         .bg(theme.list_head)
@@ -68,17 +69,54 @@ fn table_header(theme: &Theme) -> Div {
         .text_color(theme.muted_foreground)
 }
 
+#[derive(Clone)]
+struct DetailedRowDrag {
+    index: usize,
+    label: String,
+}
+
+struct DetailedDragPreview {
+    label: String,
+}
+
+impl Render for DetailedDragPreview {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .px(px(10.0))
+            .py(px(6.0))
+            .gap(px(8.0))
+            .items_center()
+            .rounded(theme.radius)
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.primary)
+            .shadow_md()
+            .child(div().text_xs().text_color(theme.primary).child("⋮⋮"))
+            .child(
+                div()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child(self.label.clone()),
+            )
+    }
+}
+
 fn table_row(
     id: String,
-    index: usize,
     selected: bool,
     blocking: bool,
     py_px: f32,
     theme: &Theme,
 ) -> Stateful<Div> {
+    let primary = theme.primary;
     h_flex()
         .id(ElementId::Name(id.into()))
+        .relative()
         .w_full()
+        .gap(px(10.0))
         .px(px(12.0))
         .py(px(py_px))
         .items_center()
@@ -86,14 +124,29 @@ fn table_row(
         .border_b_1()
         .border_color(theme.border)
         .bg(if selected {
-            theme.list_active
-        } else if index % 2 == 1 {
-            theme.list_even
+            primary.opacity(0.22)
         } else {
             theme.colors.list
         })
         .when(!blocking, |this| {
-            this.hover(|style| style.bg(theme.list_hover))
+            this.hover(move |style| {
+                style.bg(if selected {
+                    primary.opacity(0.26)
+                } else {
+                    primary.opacity(0.08)
+                })
+            })
+        })
+        .when(selected, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(3.0))
+                    .bg(primary),
+            )
         })
 }
 
@@ -129,6 +182,7 @@ impl DrmcruShell {
 
         let tab_bar = h_flex()
             .w_full()
+            .flex_wrap()
             .px(px(16.0))
             .pt(px(10.0))
             .gap(px(6.0))
@@ -138,6 +192,8 @@ impl DrmcruShell {
                 let active = self.active_tab == tab;
                 div()
                     .id(ElementId::Name(format!("mode-tab-{label}").into()))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .px(px(12.0))
                     .py(px(8.0))
                     .when(!blocking, |this| this.cursor_pointer())
@@ -227,7 +283,7 @@ impl DrmcruShell {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_y_scrollbar()
+                    .overflow_scrollbar()
                     .px(px(16.0))
                     .py(px(10.0))
                     .child(table_content),
@@ -280,6 +336,7 @@ impl DrmcruShell {
 
         let bar = h_flex()
             .w_full()
+            .flex_wrap()
             .px(px(16.0))
             .py(px(8.0))
             .gap(px(6.0))
@@ -294,7 +351,7 @@ impl DrmcruShell {
                 let selected = self.state.selected_detailed.is_some();
                 let count = self.state.working_dtds().len();
                 let sec = ResolutionSection::Detailed;
-                let items: [(&str, &str, BtnStyle, bool, ToolbarKind); 8] = [
+                let items: [(&str, &str, BtnStyle, bool, ToolbarKind); 6] = [
                     (
                         "dtd-add",
                         "Add",
@@ -324,20 +381,6 @@ impl DrmcruShell {
                         ToolbarKind::PasteClipboard,
                     ),
                     (
-                        "dtd-up",
-                        "Up",
-                        BtnStyle::Default,
-                        !selected || count < 2,
-                        ToolbarKind::Section(sec, SectionAction::MoveUp),
-                    ),
-                    (
-                        "dtd-down",
-                        "Down",
-                        BtnStyle::Default,
-                        !selected || count < 2,
-                        ToolbarKind::Section(sec, SectionAction::MoveDown),
-                    ),
-                    (
                         "dtd-delete",
                         "Delete",
                         BtnStyle::DangerOutline,
@@ -353,6 +396,7 @@ impl DrmcruShell {
                     ),
                 ];
                 h_flex()
+                    .flex_wrap()
                     .gap(px(6.0))
                     .items_center()
                     .children(items.into_iter().map(|(id, lbl, st, dis, kind)| {
@@ -394,6 +438,7 @@ impl DrmcruShell {
                     ),
                 ];
                 h_flex()
+                    .flex_wrap()
                     .gap(px(6.0))
                     .items_center()
                     .children(items.into_iter().map(|(id, lbl, st, dis, kind)| {
@@ -448,6 +493,7 @@ impl DrmcruShell {
                     ),
                 ];
                 h_flex()
+                    .flex_wrap()
                     .gap(px(6.0))
                     .items_center()
                     .children(items.into_iter().map(|(id, lbl, st, dis, kind)| {
@@ -457,6 +503,7 @@ impl DrmcruShell {
             ModeTab::Established => {
                 let selected = self.state.selected_established;
                 h_flex()
+                    .flex_wrap()
                     .gap(px(8.0))
                     .items_center()
                     .child(
@@ -475,13 +522,20 @@ impl DrmcruShell {
                                 }
                             })),
                     )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(
-                        "Double-click any mode to edit or clone as a custom Detailed Timing",
-                    ))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(
+                                "Double-click any mode to edit or clone as a custom Detailed Timing",
+                            ),
+                    )
             }
         };
 
         let right = h_flex()
+            .flex_shrink_0()
             .gap(px(6.0))
             .items_center()
             .child(
@@ -549,14 +603,47 @@ impl DrmcruShell {
 
         let header = table_header(theme)
             .rounded_t(theme.radius)
-            .child(div().w(px(210.0)).child("MODE"))
-            .child(div().w(px(125.0)).child("PIXEL CLOCK"))
-            .child(div().w(px(130.0)).child("H × V TOTAL"))
-            .child(div().w(px(80.0)).child("SYNC"))
-            .child(div().flex_1().child("LOCATION"));
+            .child(div().w(px(22.0)).flex_shrink_0().whitespace_nowrap())
+            .child(
+                div()
+                    .w(px(195.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child("MODE"),
+            )
+            .child(
+                div()
+                    .w(px(105.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child("PIXEL CLOCK"),
+            )
+            .child(
+                div()
+                    .w(px(115.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child("H × V TOTAL"),
+            )
+            .child(
+                div()
+                    .w(px(70.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child("SYNC"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(180.0))
+                    .whitespace_nowrap()
+                    .child("LOCATION"),
+            );
 
+        let row_count = rows.len();
         let items = rows.into_iter().enumerate().map(|(index, row)| {
             let selected = self.state.selected_detailed == Some(index);
+            let mode_label = row.timing.hyprland_mode();
             let pclk_mhz = f64::from(row.timing.pixel_clock_khz) / 1000.0;
             let totals = format!("{} × {}", row.timing.h_total(), row.timing.v_total());
             let sync = format!(
@@ -569,14 +656,48 @@ impl DrmcruShell {
                 .and_then(|key| provenance.get(&key))
                 .map_or(0, Vec::len);
 
+            let drag_label = mode_label.clone();
             table_row(
                 format!("detailed-row-{index}"),
-                index,
                 selected,
                 blocking,
                 9.0,
                 theme,
             )
+            .when(!blocking && row_count > 1, |this| {
+                this.on_drag(
+                    DetailedRowDrag {
+                        index,
+                        label: drag_label,
+                    },
+                    |drag, _offset, _window, cx| {
+                        cx.new(|_| DetailedDragPreview {
+                            label: drag.label.clone(),
+                        })
+                    },
+                )
+                .drag_over::<DetailedRowDrag>(move |style, dragged, _window, cx| {
+                    if dragged.index == index {
+                        return style;
+                    }
+                    let accent = cx.theme().primary;
+                    let style = style.bg(accent.opacity(0.14));
+                    if dragged.index > index {
+                        style.border_t_2().border_color(accent)
+                    } else {
+                        style.border_b_2().border_color(accent)
+                    }
+                })
+                .on_drop(cx.listener(
+                    move |this, dragged: &DetailedRowDrag, _, cx| {
+                        if this.has_blocking_overlay() || dragged.index == index {
+                            return;
+                        }
+                        this.state.reorder_detailed(dragged.index, index);
+                        cx.notify();
+                    },
+                ))
+            })
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if this.has_blocking_overlay() {
                     return;
@@ -590,7 +711,23 @@ impl DrmcruShell {
             }))
             .child(
                 div()
-                    .w(px(210.0))
+                    .w(px(22.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_xs()
+                    .text_color(if row_count > 1 {
+                        theme.muted_foreground
+                    } else {
+                        theme.muted_foreground.opacity(0.35)
+                    })
+                    .when(!blocking && row_count > 1, |this| this.cursor_grab())
+                    .child("⋮⋮"),
+            )
+            .child(
+                div()
+                    .w(px(195.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .font_family(theme.mono_font_family.clone())
                     .text_sm()
                     .font_weight(if selected {
@@ -599,11 +736,13 @@ impl DrmcruShell {
                         FontWeight::NORMAL
                     })
                     .text_color(theme.foreground)
-                    .child(row.timing.hyprland_mode()),
+                    .child(mode_label),
             )
             .child(
                 div()
-                    .w(px(125.0))
+                    .w(px(105.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .font_family(theme.mono_font_family.clone())
                     .text_xs()
                     .text_color(theme.muted_foreground)
@@ -611,7 +750,9 @@ impl DrmcruShell {
             )
             .child(
                 div()
-                    .w(px(130.0))
+                    .w(px(115.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .font_family(theme.mono_font_family.clone())
                     .text_xs()
                     .text_color(theme.muted_foreground)
@@ -619,7 +760,9 @@ impl DrmcruShell {
             )
             .child(
                 div()
-                    .w(px(80.0))
+                    .w(px(70.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .font_family(theme.mono_font_family.clone())
                     .text_xs()
                     .text_color(theme.muted_foreground)
@@ -628,10 +771,14 @@ impl DrmcruShell {
             .child(
                 h_flex()
                     .flex_1()
+                    .min_w(px(180.0))
+                    .overflow_hidden()
                     .gap(px(8.0))
                     .items_center()
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .font_family(theme.mono_font_family.clone())
                             .text_xs()
                             .text_color(theme.muted_foreground)
@@ -649,6 +796,7 @@ impl DrmcruShell {
 
         v_flex()
             .w_full()
+            .min_w(px(760.0))
             .rounded(theme.radius)
             .border_1()
             .border_color(theme.border)
@@ -673,10 +821,34 @@ impl DrmcruShell {
         }
 
         let header = table_header(theme)
-            .child(div().w(px(90.0)).child("SLOT"))
-            .child(div().w(px(210.0)).child("MODE"))
-            .child(div().w(px(110.0)).child("ASPECT"))
-            .child(div().flex_1().child("PROVENANCE"));
+            .child(
+                div()
+                    .w(px(90.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child("SLOT"),
+            )
+            .child(
+                div()
+                    .w(px(200.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child("MODE"),
+            )
+            .child(
+                div()
+                    .w(px(95.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child("ASPECT"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(120.0))
+                    .whitespace_nowrap()
+                    .child("PROVENANCE"),
+            );
 
         let items = rows.into_iter().enumerate().map(|(index, row)| {
             let selected = self.state.selected_standard == Some(index);
@@ -690,7 +862,6 @@ impl DrmcruShell {
 
             table_row(
                 format!("standard-row-{index}"),
-                index,
                 selected,
                 blocking,
                 9.0,
@@ -710,6 +881,8 @@ impl DrmcruShell {
             .child(
                 div()
                     .w(px(90.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .font_family(theme.mono_font_family.clone())
                     .text_xs()
                     .text_color(theme.muted_foreground)
@@ -717,9 +890,16 @@ impl DrmcruShell {
             )
             .child(
                 div()
-                    .w(px(210.0))
+                    .w(px(200.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .font_family(theme.mono_font_family.clone())
                     .text_sm()
+                    .font_weight(if selected {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
                     .text_color(theme.foreground)
                     .child(format!(
                         "{}×{} @ {} Hz",
@@ -728,23 +908,31 @@ impl DrmcruShell {
             )
             .child(
                 div()
-                    .w(px(110.0))
+                    .w(px(95.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .font_family(theme.mono_font_family.clone())
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(row.timing.aspect.label()),
             )
-            .child(h_flex().flex_1().when(source_count > 1, |this| {
-                this.child(pill_badge(
-                    format!("{source_count} sources"),
-                    theme.info.opacity(0.18),
-                    theme.info,
-                ))
-            }))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w(px(120.0))
+                    .when(source_count > 1, |this| {
+                        this.child(pill_badge(
+                            format!("{source_count} sources"),
+                            theme.info.opacity(0.18),
+                            theme.info,
+                        ))
+                    }),
+            )
         });
 
         v_flex()
             .w_full()
+            .min_w(px(560.0))
             .rounded(theme.radius)
             .border_1()
             .border_color(theme.border)
@@ -804,9 +992,27 @@ impl DrmcruShell {
         }
 
         let header = table_header(theme)
-            .child(div().w(px(155.0)).child("KIND"))
-            .child(div().w(px(230.0)).child("MODE"))
-            .child(div().flex_1().child("STATUS / PROVENANCE"));
+            .child(
+                div()
+                    .w(px(155.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child("KIND"),
+            )
+            .child(
+                div()
+                    .w(px(220.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child("MODE"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(180.0))
+                    .whitespace_nowrap()
+                    .child("STATUS / PROVENANCE"),
+            );
 
         let items = rows.into_iter().enumerate().map(|(index, row)| {
             let selected = self.state.selected_extension == Some(index);
@@ -876,7 +1082,6 @@ impl DrmcruShell {
 
             table_row(
                 format!("extension-row-{index}"),
-                index,
                 selected,
                 blocking,
                 8.0,
@@ -896,6 +1101,8 @@ impl DrmcruShell {
             .child(
                 div()
                     .w(px(155.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .font_family(theme.mono_font_family.clone())
                     .text_xs()
                     .text_color(theme.muted_foreground)
@@ -903,19 +1110,30 @@ impl DrmcruShell {
             )
             .child(
                 div()
-                    .w(px(230.0))
+                    .w(px(220.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .font_family(theme.mono_font_family.clone())
                     .text_sm()
+                    .font_weight(if selected {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
                     .text_color(theme.foreground)
                     .child(primary),
             )
             .child(
                 h_flex()
                     .flex_1()
+                    .min_w(px(180.0))
+                    .overflow_hidden()
                     .gap(px(8.0))
                     .items_center()
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(secondary),
@@ -937,6 +1155,7 @@ impl DrmcruShell {
             .child(
                 v_flex()
                     .w_full()
+                    .min_w(px(600.0))
                     .rounded(theme.radius)
                     .border_1()
                     .border_color(theme.border)
@@ -966,9 +1185,27 @@ impl DrmcruShell {
         }
 
         let header = table_header(theme)
-            .child(div().w(px(180.0)).child("RESOLUTION"))
-            .child(div().w(px(120.0)).child("REFRESH"))
-            .child(div().flex_1().child("PROVENANCE"));
+            .child(
+                div()
+                    .w(px(160.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child("RESOLUTION"),
+            )
+            .child(
+                div()
+                    .w(px(100.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child("REFRESH"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(120.0))
+                    .whitespace_nowrap()
+                    .child("PROVENANCE"),
+            );
 
         let items = timings.into_iter().enumerate().map(|(index, timing)| {
             let selected = self.state.selected_established == Some(index);
@@ -982,7 +1219,6 @@ impl DrmcruShell {
 
             table_row(
                 format!("established-row-{index}"),
-                index,
                 selected,
                 blocking,
                 8.0,
@@ -1001,9 +1237,16 @@ impl DrmcruShell {
             }))
             .child(
                 div()
-                    .w(px(180.0))
+                    .w(px(160.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .font_family(theme.mono_font_family.clone())
                     .text_sm()
+                    .font_weight(if selected {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
                     .text_color(theme.foreground)
                     .child(format!(
                         "{}×{}{}",
@@ -1014,23 +1257,31 @@ impl DrmcruShell {
             )
             .child(
                 div()
-                    .w(px(120.0))
+                    .w(px(100.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .font_family(theme.mono_font_family.clone())
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(format!("{} Hz", timing.refresh_hz)),
             )
-            .child(h_flex().flex_1().when(source_count > 1, |this| {
-                this.child(pill_badge(
-                    format!("{source_count} sources"),
-                    theme.info.opacity(0.18),
-                    theme.info,
-                ))
-            }))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w(px(120.0))
+                    .when(source_count > 1, |this| {
+                        this.child(pill_badge(
+                            format!("{source_count} sources"),
+                            theme.info.opacity(0.18),
+                            theme.info,
+                        ))
+                    }),
+            )
         });
 
         v_flex()
             .w_full()
+            .min_w(px(430.0))
             .rounded(theme.radius)
             .border_1()
             .border_color(theme.border)
@@ -1048,6 +1299,7 @@ fn extension_block_card(
 ) -> impl IntoElement + use<> {
     h_flex()
         .w_full()
+        .gap(px(8.0))
         .px(px(12.0))
         .py(px(8.0))
         .rounded(theme.radius)
@@ -1058,6 +1310,8 @@ fn extension_block_card(
         .items_center()
         .child(
             div()
+                .min_w_0()
+                .truncate()
                 .font_family(theme.mono_font_family.clone())
                 .text_xs()
                 .text_color(theme.foreground)
